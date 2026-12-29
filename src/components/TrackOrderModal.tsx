@@ -1,0 +1,167 @@
+import { Check, Package, Search, Truck, X } from 'lucide-react';
+import { useState } from 'react';
+import type { Order, OrderStatus } from '../types';
+import { formatBDT } from '../utils/store';
+
+interface TrackOrderModalProps {
+  open: boolean;
+  orders: Order[];
+  onClose: () => void;
+}
+
+const STEPS: OrderStatus[] = ['Pending', 'Confirmed', 'Shipped', 'Delivered'];
+
+export function TrackOrderModal({ open, orders, onClose }: TrackOrderModalProps) {
+  const [query, setQuery] = useState('');
+  const [hasSearched, setHasSearched] = useState(false);
+
+  if (!open) return null;
+
+  const q = query.trim().toLowerCase().replace(/\s|-/g, '');
+  const matches = q
+    ? orders.filter(
+        (o) =>
+          o.id.toLowerCase().replace(/-/g, '').includes(q) ||
+          o.phone.replace(/[^\d]/g, '').includes(q)
+      )
+    : [];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+      <div className="relative w-full max-w-xl rounded-xl bg-white p-6 shadow-2xl sm:p-8">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close order tracker"
+          className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100"
+        >
+          <X className="h-5 w-5" />
+        </button>
+
+        <p className="text-xs font-medium tracking-wide text-[#16423C]">Order Status</p>
+        <h2 className="mt-1 font-display text-2xl sm:text-3xl font-medium text-neutral-950">
+          Track Your Order
+        </h2>
+        <p className="mt-1 text-sm text-neutral-500">
+          Enter your Order ID (e.g. <span className="font-mono">ER-1042</span>) or Bangladesh mobile number.
+        </p>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setHasSearched(true);
+          }}
+          className="mt-5 flex gap-2"
+        >
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setHasSearched(true);
+              }}
+              placeholder="ER-1042 or 01712345678"
+              className="h-10 w-full rounded-md border border-neutral-300 pl-9 pr-3 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B]"
+          >
+            Track
+          </button>
+        </form>
+
+        <div className="mt-6 max-h-[55vh] space-y-4 overflow-y-auto">
+          {!hasSearched || !q ? (
+            <div className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-4 text-xs text-neutral-500">
+              Try sample order IDs: <button type="button" onClick={() => { setQuery('ER-1042'); setHasSearched(true); }} className="font-mono font-medium text-[#16423C] underline">ER-1042</button> or <button type="button" onClick={() => { setQuery('ER-1044'); setHasSearched(true); }} className="font-mono font-medium text-[#16423C] underline">ER-1044</button>
+            </div>
+          ) : matches.length === 0 ? (
+            <div className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-6 text-center text-sm text-neutral-600">
+              No order found matching &ldquo;{query}&rdquo;. Please verify your ID or mobile number.
+            </div>
+          ) : (
+            matches.map((order) => {
+              const currentStepIdx = STEPS.indexOf(order.status);
+              return (
+                <div
+                  key={order.id}
+                  className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
+                    <div>
+                      <p className="font-mono text-sm font-semibold text-neutral-950">
+                        {order.id}
+                      </p>
+                      <p className="text-xs text-neutral-500">
+                        {order.customerName} · {order.district}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-semibold tabular-nums text-neutral-950">
+                        {formatBDT(order.total)}
+                      </p>
+                      <p className="text-xs font-medium text-[#16423C]">{order.status}</p>
+                    </div>
+                  </div>
+
+                  {order.status === 'Cancelled' ? (
+                    <p className="mt-4 rounded bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                      This order was cancelled. Contact our WhatsApp desk for assistance.
+                    </p>
+                  ) : (
+                    <div className="mt-5 grid grid-cols-4 gap-2">
+                      {STEPS.map((step, idx) => {
+                        const done = idx <= currentStepIdx;
+                        return (
+                          <div key={step} className="flex flex-col items-center text-center">
+                            <div
+                              className={`flex h-7 w-7 items-center justify-center rounded-full border ${
+                                done
+                                  ? 'border-[#16423C] bg-[#16423C] text-white'
+                                  : 'border-neutral-300 bg-white text-neutral-400'
+                              }`}
+                            >
+                              {step === 'Shipped' ? (
+                                <Truck className="h-3.5 w-3.5" />
+                              ) : step === 'Pending' ? (
+                                <Package className="h-3.5 w-3.5" />
+                              ) : (
+                                <Check className="h-3.5 w-3.5" />
+                              )}
+                            </div>
+                            <span
+                              className={`mt-1.5 text-[11px] font-medium ${
+                                done ? 'text-neutral-950' : 'text-neutral-400'
+                              }`}
+                            >
+                              {step}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <ul className="mt-4 border-t border-neutral-200 pt-3 text-xs text-neutral-600 space-y-1">
+                    {order.items.map((item) => (
+                      <li key={`${item.productId}-${item.sku}`} className="flex justify-between">
+                        <span>
+                          {item.title} ({item.variantLabel}) × {item.quantity}
+                        </span>
+                        <span className="tabular-nums">{formatBDT(item.price * item.quantity)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

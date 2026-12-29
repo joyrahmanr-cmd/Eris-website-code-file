@@ -1,0 +1,609 @@
+import { CheckCircle2, Mail, MessageCircle, Printer, ShieldCheck, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { BD_DIVISIONS, getDeliveryZone } from '../data/bdLocations';
+import type { CartItem, Coupon, Order, PaymentMethod, StoreSettings } from '../types';
+import {
+  buildWhatsAppUrl,
+  calculateCouponDiscount,
+  calculateDeliveryFee,
+  formatBDT,
+  isValidBDPhone,
+  normalizeBDPhone,
+} from '../utils/store';
+
+interface CheckoutModalProps {
+  open: boolean;
+  items: CartItem[];
+  orders?: Order[];
+  coupons: Coupon[];
+  initialCoupon: Coupon | null;
+  settings: StoreSettings;
+  gmailConnected?: boolean;
+  onSendOrderViaGmail?: (order: Order) => Promise<{ ok: boolean; error?: string }>;
+  onClose: () => void;
+  onPlaceOrder: (payload: {
+    customerName: string;
+    phone: string;
+    division: string;
+    district: string;
+    address: string;
+    paymentMethod: PaymentMethod;
+    trxId?: string;
+    note?: string;
+    couponCode?: string;
+    discount: number;
+    deliveryFee: number;
+    subtotal: number;
+    total: number;
+    items: CartItem[];
+  }) => Order;
+}
+
+export function CheckoutModal({
+  open,
+  items,
+  orders = [],
+  coupons,
+  initialCoupon,
+  settings,
+  gmailConnected = false,
+  onSendOrderViaGmail,
+  onClose,
+  onPlaceOrder,
+}: CheckoutModalProps) {
+  const [customerName, setCustomerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [division, setDivision] = useState('Dhaka');
+  const [district, setDistrict] = useState('Dhaka');
+  const [address, setAddress] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash on Delivery');
+  const [trxId, setTrxId] = useState('');
+  const [note, setNote] = useState('');
+  const [couponCodeInput, setCouponCodeInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(initialCoupon);
+  const [couponError, setCouponError] = useState('');
+  const [error, setError] = useState('');
+  const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [confirmGmailSend, setConfirmGmailSend] = useState(false);
+  const [sendingGmail, setSendingGmail] = useState(false);
+
+  const divisionObj = useMemo(
+    () => BD_DIVISIONS.find((d) => d.name === division) ?? BD_DIVISIONS[0],
+    [division]
+  );
+
+  if (!open) return null;
+
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const activeCoupon = appliedCoupon ?? initialCoupon;
+  const discount = calculateCouponDiscount(subtotal, activeCoupon);
+  const deliveryZone = getDeliveryZone(district);
+  const deliveryFee = calculateDeliveryFee(subtotal, deliveryZone, settings);
+  const total = Math.max(0, subtotal - discount + deliveryFee);
+
+  const handleDivisionChange = (newDiv: string) => {
+    setDivision(newDiv);
+    const nextDiv = BD_DIVISIONS.find((d) => d.name === newDiv);
+    if (nextDiv && nextDiv.districts[0]) {
+      setDistrict(nextDiv.districts[0]);
+    }
+  };
+
+  const handleApplyCoupon = () => {
+    setCouponError('');
+    const code = couponCodeInput.trim().toUpperCase();
+    const found = coupons.find((c) => c.code.toUpperCase() === code && c.active);
+    if (!found) {
+      setCouponError('Promo code not found.');
+      return;
+    }
+    if (subtotal < found.minSubtotal) {
+      setCouponError(`Minimum subtotal ${formatBDT(found.minSubtotal)} required.`);
+      return;
+    }
+    setAppliedCoupon(found);
+    setCouponCodeInput('');
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!customerName.trim()) {
+      setError('Please enter your full name.');
+      return;
+    }
+    if (!isValidBDPhone(phone)) {
+      setError('Please enter a valid 11-digit Bangladesh mobile number (e.g. 01711245890).');
+      return;
+    }
+    if (address.trim().length < 8) {
+      setError('Please provide your full street/house address for delivery.');
+      return;
+    }
+    if ((paymentMethod === 'bKash' || paymentMethod === 'Nagad') && trxId.trim().length < 6) {
+      setError(`Please enter your ${paymentMethod} Transaction ID (TrxID).`);
+      return;
+    }
+
+    const order = onPlaceOrder({
+      customerName: customerName.trim(),
+      phone: normalizeBDPhone(phone),
+      division,
+      district,
+      address: address.trim(),
+      paymentMethod,
+      trxId: trxId.trim() || undefined,
+      note: note.trim() || undefined,
+      couponCode: activeCoupon && discount > 0 ? activeCoupon.code : undefined,
+      discount,
+      deliveryFee,
+      subtotal,
+      total,
+      items,
+    });
+    setConfirmedOrder(order);
+  };
+
+  const resetAndClose = () => {
+    setConfirmedOrder(null);
+    setConfirmGmailSend(false);
+    setSendingGmail(false);
+    setError('');
+    setTrxId('');
+    setNote('');
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-[2px]">
+      <div className="relative my-8 w-full max-w-3xl rounded-xl bg-white shadow-2xl">
+        <button
+          type="button"
+          onClick={resetAndClose}
+          aria-label="Close checkout"
+          className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+        >
+          <X className="h-5 w-5" />
+        </button>
+
+        {confirmedOrder ? (
+          <div id="printable-invoice" className="p-6 sm:p-10">
+            <div className="flex flex-col items-center text-center">
+              <CheckCircle2 className="h-12 w-12 text-[#16423C]" />
+              <p className="mt-3 font-mono text-xs uppercase tracking-wider text-neutral-500">
+                Order #{confirmedOrder.id} Confirmed
+              </p>
+              <h2 className="mt-1 font-display text-3xl font-medium text-neutral-950">
+                Thank you, {confirmedOrder.customerName.split(' ')[0]}!
+              </h2>
+              <p className="mt-2 max-w-[46ch] text-sm text-neutral-600">
+                Your order is being prepared at our Dhaka studio. Our dispatch team will call{' '}
+                <span className="font-medium tabular-nums text-neutral-900">
+                  {confirmedOrder.phone}
+                </span>{' '}
+                to confirm delivery.
+              </p>
+            </div>
+
+            <div className="mt-7 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-5 text-sm">
+              <div className="grid grid-cols-1 gap-4 border-b border-neutral-200 pb-4 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs text-neutral-500">Delivery Address</p>
+                  <p className="mt-1 font-medium text-neutral-900">{confirmedOrder.address}</p>
+                  <p className="text-neutral-600">
+                    {confirmedOrder.district}, {confirmedOrder.division} ({confirmedOrder.deliveryZone})
+                  </p>
+                </div>
+                <div className="sm:text-right">
+                  <p className="text-xs text-neutral-500">Payment Method</p>
+                  <p className="mt-1 font-medium text-neutral-900">
+                    {confirmedOrder.paymentMethod}
+                  </p>
+                  {confirmedOrder.trxId && (
+                    <p className="font-mono text-xs text-neutral-600">
+                      TrxID: {confirmedOrder.trxId}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <ul className="divide-y divide-neutral-200 py-3">
+                {confirmedOrder.items.map((item) => (
+                  <li
+                    key={`${item.productId}-${item.sku}`}
+                    className="flex items-center justify-between gap-4 py-2"
+                  >
+                    <div>
+                      <p className="font-medium text-neutral-900">
+                        {item.title} × {item.quantity}
+                      </p>
+                      <p className="text-xs text-neutral-500">{item.variantLabel}</p>
+                    </div>
+                    <span className="font-medium tabular-nums text-neutral-900">
+                      {formatBDT(item.price * item.quantity)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              <dl className="space-y-1.5 border-t border-neutral-200 pt-3 tabular-nums">
+                <div className="flex justify-between text-neutral-600">
+                  <dt>Subtotal</dt>
+                  <dd>{formatBDT(confirmedOrder.subtotal)}</dd>
+                </div>
+                {confirmedOrder.discount > 0 && (
+                  <div className="flex justify-between text-[#16423C]">
+                    <dt>Discount ({confirmedOrder.couponCode})</dt>
+                    <dd>-{formatBDT(confirmedOrder.discount)}</dd>
+                  </div>
+                )}
+                <div className="flex justify-between text-neutral-600">
+                  <dt>Delivery ({confirmedOrder.deliveryZone})</dt>
+                  <dd>{confirmedOrder.deliveryFee === 0 ? 'Free' : formatBDT(confirmedOrder.deliveryFee)}</dd>
+                </div>
+                <div className="flex justify-between border-t border-neutral-200 pt-2 text-base font-semibold text-neutral-950">
+                  <dt>Total Payable</dt>
+                  <dd>{formatBDT(confirmedOrder.total)}</dd>
+                </div>
+              </dl>
+            </div>
+
+            {(() => {
+              const liveOrder = orders.find((o) => o.id === confirmedOrder.id) ?? confirmedOrder;
+              const status = liveOrder.notificationStatus;
+              const emailBody = [
+                `Order #${confirmedOrder.id} — ${settings.storeName}`,
+                `Customer: ${confirmedOrder.customerName}`,
+                `Phone: ${confirmedOrder.phone}`,
+                `Address: ${confirmedOrder.address}, ${confirmedOrder.district}, ${confirmedOrder.division} (${confirmedOrder.deliveryZone})`,
+                `Payment: ${confirmedOrder.paymentMethod}${confirmedOrder.trxId ? ` | TrxID: ${confirmedOrder.trxId}` : ''}`,
+                '',
+                ...confirmedOrder.items.map(
+                  (item, i) =>
+                    `${i + 1}. ${item.title} (${item.variantLabel}) x${item.quantity} - ${formatBDT(item.price * item.quantity)}`
+                ),
+                '',
+                `Total Payable: ${formatBDT(confirmedOrder.total)}`,
+                confirmedOrder.note ? `Note: ${confirmedOrder.note}` : null,
+              ]
+                .filter(Boolean)
+                .join('\n');
+              const mailtoHref = `mailto:${encodeURIComponent(
+                settings.supportEmail
+              )}?subject=${encodeURIComponent(
+                `Order #${confirmedOrder.id} — ${formatBDT(confirmedOrder.total)}`
+              )}&body=${encodeURIComponent(emailBody)}`;
+
+              return (
+                <>
+                  {status && (status.emailSent || status.whatsappSent) && (
+                    <p className="mt-4 text-center text-xs text-[#16423C]">
+                      Store owner notified via{' '}
+                      {[
+                        status.whatsappSent ? 'WhatsApp' : null,
+                        status.emailSent ? 'Email' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' & ')}
+                      .
+                    </p>
+                  )}
+
+                  {gmailConnected && onSendOrderViaGmail && confirmGmailSend && (
+                    <div className="mt-4 rounded-md border border-neutral-200 bg-[#FAFAFA] p-3.5 text-center text-xs text-neutral-700">
+                      <p>
+                        Send Order <strong>#{confirmedOrder.id}</strong> to{' '}
+                        <strong>{settings.supportEmail}</strong> using your connected Gmail?
+                      </p>
+                      <div className="mt-2.5 flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmGmailSend(false)}
+                          className="h-8 rounded border border-neutral-300 bg-white px-3 font-medium text-neutral-700 hover:bg-neutral-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sendingGmail}
+                          onClick={async () => {
+                            setSendingGmail(true);
+                            await onSendOrderViaGmail(liveOrder);
+                            setSendingGmail(false);
+                            setConfirmGmailSend(false);
+                          }}
+                          className="h-8 rounded bg-[#16423C] px-3 font-medium text-white hover:bg-[#0F2F2B] disabled:opacity-60"
+                        >
+                          {sendingGmail ? 'Sending…' : 'Confirm & Send'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex h-10 items-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 hover:bg-neutral-50"
+                    >
+                      <Printer className="h-4 w-4" />
+                      Print Receipt
+                    </button>
+                    {gmailConnected && onSendOrderViaGmail && !status?.emailSent ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmGmailSend(true)}
+                        className="inline-flex h-10 items-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 hover:bg-neutral-50"
+                      >
+                        <Mail className="h-4 w-4" />
+                        Send via Gmail
+                      </button>
+                    ) : (
+                      <a
+                        href={mailtoHref}
+                        className="inline-flex h-10 items-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 hover:bg-neutral-50"
+                      >
+                        <Mail className="h-4 w-4" />
+                        Email Order
+                      </a>
+                    )}
+                    <a
+                      href={buildWhatsAppUrl(
+                        settings.whatsappNumber,
+                        `Assalamu Alaikum ${settings.storeName}, I just placed Order #${confirmedOrder.id} (${formatBDT(confirmedOrder.total)}, ${confirmedOrder.paymentMethod}) to ${confirmedOrder.district}. Please confirm dispatch.`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 items-center gap-2 rounded-md bg-[#15803D] px-4 text-sm font-medium text-white hover:bg-[#166534]"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      Confirm on WhatsApp
+                    </a>
+                    <button
+                      type="button"
+                      onClick={resetAndClose}
+                      className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B]"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12">
+            {/* Left Form */}
+            <div className="p-6 sm:p-8 lg:col-span-7">
+              <p className="text-xs font-medium tracking-wide text-[#16423C]">
+                Express Bangladesh Checkout
+              </p>
+              <h2 className="mt-1 font-display text-2xl sm:text-3xl font-medium text-neutral-950">
+                Delivery Details
+              </h2>
+
+              <div className="mt-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Full Name <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="e.g., Tanvir Rahman"
+                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Mobile Number (Bangladesh) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    required
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="01711-245890"
+                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700">Division</label>
+                    <select
+                      value={division}
+                      onChange={(e) => handleDivisionChange(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm"
+                    >
+                      {BD_DIVISIONS.map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700">District</label>
+                    <select
+                      value={district}
+                      onChange={(e) => setDistrict(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm"
+                    >
+                      {divisionObj.districts.map((dist) => (
+                        <option key={dist} value={dist}>
+                          {dist}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Full Delivery Address <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="House / Flat, Road, Area / Thana..."
+                    className="mt-1 w-full rounded-md border border-neutral-300 p-3 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Payment Method
+                  </label>
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    {(['Cash on Delivery', 'bKash', 'Nagad'] as const).map((method) => {
+                      const active = paymentMethod === method;
+                      return (
+                        <button
+                          key={method}
+                          type="button"
+                          onClick={() => setPaymentMethod(method)}
+                          className={`h-10 rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                            active
+                              ? 'border-[#16423C] bg-[#16423C] text-white'
+                              : 'border-neutral-300 bg-white text-neutral-800 hover:border-neutral-900'
+                          }`}
+                        >
+                          {method === 'Cash on Delivery' ? 'Cash on Delivery' : method}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(paymentMethod === 'bKash' || paymentMethod === 'Nagad') && (
+                    <div className="mt-3 rounded-md border border-neutral-200 bg-[#FAFAFA] p-3 text-xs text-neutral-700">
+                      <p>
+                        Send Money <strong>{formatBDT(total)}</strong> to our {paymentMethod} Personal/Merchant number:{' '}
+                        <span className="font-mono font-semibold text-neutral-950">
+                          {paymentMethod === 'bKash' ? settings.bkashNumber : settings.nagadNumber}
+                        </span>
+                      </p>
+                      <input
+                        type="text"
+                        required
+                        value={trxId}
+                        onChange={(e) => setTrxId(e.target.value)}
+                        placeholder={`Enter ${paymentMethod} Transaction ID (TrxID)`}
+                        className="mt-2 h-9 w-full rounded border border-neutral-300 bg-white px-3 font-mono text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Delivery Note (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="e.g., Call before delivery, gift wrap requested"
+                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm"
+                  />
+                </div>
+
+                {error && <p className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
+              </div>
+            </div>
+
+            {/* Right Order Summary */}
+            <div className="flex flex-col justify-between border-t border-neutral-200 bg-[#FAFAFA] p-6 sm:p-8 lg:col-span-5 lg:border-l lg:border-t-0 rounded-b-xl lg:rounded-bl-none lg:rounded-r-xl">
+              <div>
+                <h3 className="font-sans text-sm font-semibold text-neutral-950">
+                  Order Summary ({items.reduce((s, i) => s + i.quantity, 0)})
+                </h3>
+
+                <ul className="mt-4 divide-y divide-neutral-200">
+                  {items.map((item) => (
+                    <li
+                      key={`${item.productId}-${item.variantId}`}
+                      className="flex items-center gap-3 py-3"
+                    >
+                      <img
+                        src={item.image}
+                        alt={item.title}
+                        referrerPolicy="no-referrer"
+                        className="h-14 w-14 shrink-0 rounded border border-neutral-200 object-cover bg-white"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-neutral-900">{item.title}</p>
+                        <p className="text-xs text-neutral-500">
+                          {item.variantLabel} · Qty {item.quantity}
+                        </p>
+                      </div>
+                      <span className="text-sm font-medium tabular-nums text-neutral-900">
+                        {formatBDT(item.price * item.quantity)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+
+                {!activeCoupon && (
+                  <div className="mt-4 space-y-1">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={couponCodeInput}
+                        onChange={(e) => setCouponCodeInput(e.target.value)}
+                        placeholder="Promo code"
+                        className="h-9 flex-1 rounded border border-neutral-300 bg-white px-2.5 text-xs uppercase placeholder:normal-case"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyCoupon}
+                        className="h-9 rounded border border-neutral-300 bg-white px-3 text-xs font-medium hover:bg-neutral-100"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                    {couponError && <p className="text-xs text-red-600">{couponError}</p>}
+                  </div>
+                )}
+
+                <dl className="mt-5 space-y-2 border-t border-neutral-200 pt-4 text-sm tabular-nums">
+                  <div className="flex justify-between text-neutral-600">
+                    <dt>Subtotal</dt>
+                    <dd>{formatBDT(subtotal)}</dd>
+                  </div>
+                  {discount > 0 && (
+                    <div className="flex justify-between text-[#16423C]">
+                      <dt>Discount ({activeCoupon?.code})</dt>
+                      <dd>-{formatBDT(discount)}</dd>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-neutral-600">
+                    <dt>Delivery ({deliveryZone})</dt>
+                    <dd>{deliveryFee === 0 ? 'Free' : formatBDT(deliveryFee)}</dd>
+                  </div>
+                  <div className="flex justify-between border-t border-neutral-200 pt-3 text-lg font-semibold text-neutral-950">
+                    <dt>Total</dt>
+                    <dd>{formatBDT(total)}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <button
+                type="submit"
+                className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#16423C] text-sm font-semibold text-white transition-colors hover:bg-[#0F2F2B]"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Confirm Order · {formatBDT(total)}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

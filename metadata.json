@@ -1,0 +1,6 @@
+{
+  "name": "Noksha & Loom",
+  "description": "Contemporary Bangladeshi heritage apparel, leather goods, and homeware storefront with Cash on Delivery, WhatsApp ordering, and full store administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

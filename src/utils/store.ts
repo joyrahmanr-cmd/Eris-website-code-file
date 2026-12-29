@@ -1,0 +1,591 @@
+import type {
+  CartItem,
+  Coupon,
+  Order,
+  Product,
+  ProductCategory,
+  ProductImage,
+  StoreSettings,
+} from '../types';
+
+export function formatBDT(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `৳${safe.toLocaleString('en-US')}`;
+}
+
+export function isValidBDPhone(phone: string): boolean {
+  const cleaned = phone.replace(/[\s\-()]/g, '');
+  return /^(\+?88)?01[3-9]\d{8}$/.test(cleaned);
+}
+
+export function normalizeBDPhone(phone: string): string {
+  const cleaned = phone.replace(/[^\d]/g, '');
+  if (cleaned.startsWith('8801') && cleaned.length === 13) {
+    return cleaned.slice(2);
+  }
+  return cleaned;
+}
+
+export function calculateDeliveryFee(
+  subtotal: number,
+  zone: 'Inside Dhaka' | 'Outside Dhaka',
+  settings: StoreSettings
+): number {
+  if (subtotal <= 0) return 0;
+  if (settings.freeDeliveryThreshold > 0 && subtotal >= settings.freeDeliveryThreshold) {
+    return 0;
+  }
+  return zone === 'Inside Dhaka' ? settings.dhakaDeliveryFee : settings.outsideDhakaDeliveryFee;
+}
+
+export function calculateCouponDiscount(subtotal: number, coupon?: Coupon | null): number {
+  if (!coupon || !coupon.active) return 0;
+  if (subtotal < coupon.minSubtotal) return 0;
+  if (coupon.type === 'percent') {
+    return Math.round((subtotal * coupon.value) / 100);
+  }
+  return Math.min(subtotal, Math.round(coupon.value));
+}
+
+export function sanitizeWhatsAppNumber(raw: string): string {
+  const digits = raw.replace(/[^\d]/g, '');
+  if (digits.startsWith('01')) return `88${digits}`;
+  return digits || '8801540663054';
+}
+
+export function buildWhatsAppProductMessage(params: {
+  storeName: string;
+  productTitle: string;
+  sku: string;
+  variantLabel: string;
+  quantity: number;
+  unitPrice: number;
+  orderId?: string;
+}): string {
+  const subtotal = params.unitPrice * params.quantity;
+  const lines = [
+    `Assalamu Alaikum ${params.storeName},`,
+    `I would like to order:`,
+    params.orderId ? `Order Ref: ${params.orderId}` : null,
+    `• Product: ${params.productTitle}`,
+    `• Variant: ${params.variantLabel}`,
+    `• SKU: ${params.sku}`,
+    `• Quantity: ${params.quantity}`,
+    `• Subtotal: ${formatBDT(subtotal)}`,
+    ``,
+    `Please confirm availability & delivery schedule. Thank you!`,
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+export function buildWhatsAppCartMessage(params: {
+  storeName: string;
+  items: CartItem[];
+  subtotal: number;
+  discount?: number;
+  couponCode?: string;
+  orderId?: string;
+}): string {
+  const lines = [
+    `Assalamu Alaikum ${params.storeName},`,
+    params.orderId ? `I placed an order (Ref: ${params.orderId}):` : `I would like to order the following items:`,
+    ...params.items.map(
+      (item, idx) =>
+        `${idx + 1}. ${item.title} (${item.variantLabel}) x${item.quantity} — ${formatBDT(item.price * item.quantity)}`
+    ),
+    ``,
+    `Subtotal: ${formatBDT(params.subtotal)}`,
+    params.discount && params.discount > 0
+      ? `Discount${params.couponCode ? ` (${params.couponCode})` : ''}: -${formatBDT(params.discount)}`
+      : null,
+    `Please share delivery confirmation for my address.`,
+  ].filter((x) => x !== null);
+  return lines.join('\n');
+}
+
+export function buildWhatsAppUrl(whatsappNumber: string, message: string): string {
+  return `https://wa.me/${sanitizeWhatsAppNumber(whatsappNumber)}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildOrderCustomerMessage(order: Order, storeName: string): string {
+  const lines = [
+    `Hello ${order.customerName},`,
+    `Thank you for ordering from ${storeName}!`,
+    `Order ID: ${order.id}`,
+    `Status: ${order.status}`,
+    `Total: ${formatBDT(order.total)} (${order.paymentMethod})`,
+    `Delivery to: ${order.address}, ${order.district}`,
+  ];
+  return lines.join('\n');
+}
+
+export function loadFromStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveToStorage<T>(key: string, value: T): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function exportOrdersToCSV(orders: Order[]): void {
+  const headers = [
+    'Order ID',
+    'Date',
+    'Customer',
+    'Phone',
+    'Division',
+    'District',
+    'Address',
+    'Zone',
+    'Payment Method',
+    'TrxID',
+    'Items',
+    'Subtotal (BDT)',
+    'Discount (BDT)',
+    'Delivery Fee (BDT)',
+    'Total (BDT)',
+    'Status',
+  ];
+
+  const escape = (val: string | number | undefined) => {
+    const str = String(val ?? '');
+    return `"${str.replace(/"/g, '""')}"`;
+  };
+
+  const rows = orders.map((o) =>
+    [
+      o.id,
+      new Date(o.createdAt).toLocaleString('en-GB'),
+      o.customerName,
+      o.phone,
+      o.division,
+      o.district,
+      o.address,
+      o.deliveryZone,
+      o.paymentMethod,
+      o.trxId ?? '',
+      o.items.map((i) => `${i.title} (${i.variantLabel}) x${i.quantity}`).join('; '),
+      o.subtotal,
+      o.discount,
+      o.deliveryFee,
+      o.total,
+      o.status,
+    ]
+      .map(escape)
+      .join(',')
+  );
+
+  const csv = [headers.map(escape).join(','), ...rows].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `erisbd-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function generateOrderId(existingOrders: Order[]): string {
+  const maxNum = existingOrders.reduce((max, o) => {
+    const match = o.id.match(/(\d+)$/);
+    const num = match ? parseInt(match[1], 10) : 1000;
+    return Math.max(max, num);
+  }, 1042);
+  return `ER-${maxNum + 1}`;
+}
+
+const VALID_CATEGORIES: ProductCategory[] = [
+  'Trending Product',
+  'T-Shirt',
+  'Bags',
+  'Lifestyle Product',
+  'Electronic Gadget',
+  'Toy',
+];
+
+function normalizeCategory(raw: string): ProductCategory {
+  const clean = raw.trim().toLowerCase();
+  if (clean.includes('trending') || clean.includes('popular') || clean.includes('bestseller')) {
+    return 'Trending Product';
+  }
+  if (clean.includes('t-shirt') || clean.includes('tshirt') || clean.includes('tee') || clean.includes('shirt')) {
+    return 'T-Shirt';
+  }
+  if (clean.includes('bag') || clean.includes('tote') || clean.includes('backpack')) return 'Bags';
+  if (clean.includes('electronic') || clean.includes('gadget') || clean.includes('tech') || clean.includes('audio')) {
+    return 'Electronic Gadget';
+  }
+  if (clean.includes('toy') || clean.includes('kid') || clean.includes('play')) return 'Toy';
+  const exact = VALID_CATEGORIES.find((c) => c.toLowerCase() === clean);
+  return exact ?? 'Lifestyle Product';
+}
+
+function parseCSVRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        currentRow.push(field.trim());
+        field = '';
+      } else if (ch === '\n' || (ch === '\r' && next === '\n')) {
+        currentRow.push(field.trim());
+        if (currentRow.some((cell) => cell.length > 0)) {
+          rows.push(currentRow);
+        }
+        currentRow = [];
+        field = '';
+        if (ch === '\r') i++;
+      } else if (ch === '\r') {
+        currentRow.push(field.trim());
+        if (currentRow.some((cell) => cell.length > 0)) {
+          rows.push(currentRow);
+        }
+        currentRow = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+  }
+  if (field.length > 0 || currentRow.length > 0) {
+    currentRow.push(field.trim());
+    if (currentRow.some((cell) => cell.length > 0)) {
+      rows.push(currentRow);
+    }
+  }
+  return rows;
+}
+
+export interface BulkCSVResult {
+  products: Product[];
+  errors: string[];
+}
+
+export function parseProductsCSV(
+  csvText: string,
+  overrideCategory?: ProductCategory
+): BulkCSVResult {
+  const rows = parseCSVRows(csvText.replace(/^\uFEFF/, ''));
+  const errors: string[] = [];
+  if (rows.length < 2) {
+    return {
+      products: [],
+      errors: ['CSV must include a header row and at least one product row.'],
+    };
+  }
+
+  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const idx = (...candidates: string[]) =>
+    headers.findIndex((h) => candidates.some((c) => h === c || h.includes(c)));
+
+  const col = {
+    sku: idx('sku', 'code'),
+    title: idx('title', 'name', 'productname'),
+    subtitle: idx('subtitle', 'tagline', 'shortdescription'),
+    category: idx('category', 'type'),
+    price: idx('price', 'saleprice', 'bdt'),
+    compareAt: idx('compareat', 'regularprice', 'mrp', 'oldprice'),
+    stock: idx('stock', 'qty', 'quantity'),
+    origin: idx('origin', 'brand', 'source'),
+    fabric: idx('material', 'fabric', 'spec'),
+    description: idx('description', 'details'),
+    tag: idx('tag', 'badge'),
+    variants: idx('variants', 'sizes', 'options'),
+    images: idx('images', 'imageurls', 'image1', 'image'),
+  };
+
+  if (col.title === -1) {
+    return {
+      products: [],
+      errors: ['Missing required column: "title" (or "name"). Download the CSV template to match format.'],
+    };
+  }
+
+  const parsed: Product[] = [];
+  const now = Date.now();
+
+  rows.slice(1).forEach((row, rIdx) => {
+    const lineNum = rIdx + 2;
+    const title = (row[col.title] ?? '').trim();
+    if (!title) {
+      errors.push(`Row ${lineNum}: skipped (empty title).`);
+      return;
+    }
+
+    const rawPrice = col.price >= 0 ? Number((row[col.price] ?? '').replace(/[^\d.]/g, '')) : 0;
+    const price = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : 990;
+    const rawCompare =
+      col.compareAt >= 0 ? Number((row[col.compareAt] ?? '').replace(/[^\d.]/g, '')) : 0;
+    const compareAtPrice =
+      Number.isFinite(rawCompare) && rawCompare > price ? Math.round(rawCompare) : undefined;
+    const rawStock = col.stock >= 0 ? Number((row[col.stock] ?? '').replace(/[^\d]/g, '')) : 10;
+    const stock = Number.isFinite(rawStock) && rawStock >= 0 ? rawStock : 10;
+
+    const category: ProductCategory =
+      overrideCategory ??
+      normalizeCategory(col.category >= 0 ? row[col.category] ?? '' : 'Lifestyle Product');
+    const skuRaw = col.sku >= 0 ? (row[col.sku] ?? '').trim() : '';
+    const catPrefix = category.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'IMP';
+    const sku = skuRaw || `ER-${catPrefix}-${String(100 + rIdx)}`;
+    const id = `prod-csv-${now}-${rIdx}`;
+
+    const rawVariants = col.variants >= 0 ? (row[col.variants] ?? '').trim() : '';
+    const variantLabels = rawVariants
+      ? rawVariants.split('|').map((v) => v.trim()).filter(Boolean)
+      : ['Standard'];
+    const perVarStock = Math.max(0, Math.floor(stock / variantLabels.length));
+    const variants = variantLabels.map((label, vIdx) => ({
+      id: `${id}-v${vIdx + 1}`,
+      label,
+      skuSuffix: label.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || `V${vIdx + 1}`,
+      stock: vIdx === 0 ? stock - perVarStock * (variantLabels.length - 1) : perVarStock,
+    }));
+
+    // Support pipe-separated image URLs in "images" column, or multiple image1..image5 columns
+    const imageUrls: string[] = [];
+    if (col.images >= 0 && row[col.images]) {
+      row[col.images]
+        .split('|')
+        .map((u) => u.trim())
+        .filter(Boolean)
+        .forEach((u) => imageUrls.push(u));
+    }
+    ['image2', 'image3', 'image4', 'image5'].forEach((name) => {
+      const cIdx = headers.indexOf(name);
+      if (cIdx >= 0 && row[cIdx]?.trim()) {
+        imageUrls.push(row[cIdx].trim());
+      }
+    });
+
+    const primaryUrl = imageUrls[0] ?? '';
+    const images: ProductImage[] = [];
+    if (imageUrls.length > 0) {
+      imageUrls.slice(0, 4).forEach((url, iIdx) => {
+        images.push({
+          id: `${id}-img-${iIdx + 1}`,
+          url,
+          alt: `${title} view ${iIdx + 1}`,
+          label: iIdx === 0 ? 'Full View' : `Angle ${iIdx + 1}`,
+        });
+      });
+    } else if (primaryUrl === '') {
+      images.push({
+        id: `${id}-img-1`,
+        url: '',
+        alt: `${title} preview`,
+        label: 'Full View',
+      });
+    }
+    images.push({
+      id: `${id}-img-spec`,
+      url: primaryUrl,
+      alt: `${title} specifications and care`,
+      label: 'Spec & Care',
+      isSpecCard: true,
+    });
+
+    const subtitle =
+      col.subtitle >= 0 && row[col.subtitle]
+        ? row[col.subtitle]
+        : `${category} curated by Erisbd.store`;
+    const origin = col.origin >= 0 && row[col.origin] ? row[col.origin] : 'Dhaka, Bangladesh';
+    const fabric = col.fabric >= 0 && row[col.fabric] ? row[col.fabric] : 'Quality checked by Erisbd.store';
+    const description =
+      col.description >= 0 && row[col.description]
+        ? row[col.description]
+        : `${title} — curated ${category.toLowerCase()} available for Cash on Delivery across all 64 districts in Bangladesh.`;
+    const tag = col.tag >= 0 && row[col.tag] ? row[col.tag] : 'Imported';
+
+    parsed.push({
+      id,
+      sku,
+      title,
+      subtitle,
+      category,
+      price,
+      compareAtPrice,
+      stock,
+      origin,
+      fabric,
+      description,
+      careInstructions: ['Keep clean and dry when not in use', 'Eligible for 7-day easy exchange'],
+      highlights: [`Category: ${category}`, 'Cash on Delivery across 64 districts'],
+      specs: [
+        { label: 'Category', value: category },
+        { label: 'Material / Spec', value: fabric },
+        { label: 'Source', value: origin },
+      ],
+      variants,
+      images,
+      featured: true,
+      tag,
+      createdAt: new Date(now + rIdx).toISOString(),
+    });
+  });
+
+  return { products: parsed, errors };
+}
+
+export function downloadProductCSVTemplate(targetCategory?: ProductCategory): void {
+  const headers = [
+    'sku',
+    'title',
+    'subtitle',
+    'category',
+    'price',
+    'compareAtPrice',
+    'stock',
+    'origin',
+    'material',
+    'description',
+    'tag',
+    'variants',
+    'images',
+  ];
+
+  const samples: string[][] = [
+    [
+      'ER-TSH-901',
+      'Heavyweight Cotton Crewneck',
+      '240 GSM combed cotton everyday t-shirt',
+      'T-Shirt',
+      '850',
+      '1100',
+      '30',
+      'Gazipur Studio, BD',
+      '100% Combed Cotton',
+      'Soft pre-shrunk cotton tee with thick ribbed collar and relaxed fit.',
+      'Trending',
+      'Black / M|Black / L|White / M|White / L',
+      '/src/assets/images/eris_tshirt_minimal_1798566915527.jpg',
+    ],
+    [
+      'ER-BAG-901',
+      'Minimalist Travel Duffel',
+      'Water-resistant waxed canvas weekender bag',
+      'Bags',
+      '3250',
+      '3800',
+      '14',
+      'Dhaka Workshop',
+      'Waxed Canvas & Leather',
+      'Carry-on ready weekend duffel with padded strap and interior shoe pocket.',
+      'New Arrival',
+      'Charcoal|Olive Green',
+      '/src/assets/images/eris_bag_minimal_1798562241335.jpg',
+    ],
+    [
+      'ER-ELC-902',
+      'USB-C Desk Charging Hub',
+      'Compact 65W GaN multi-port fast charger',
+      'Electronic Gadget',
+      '2150',
+      '2450',
+      '25',
+      'Authorized Import',
+      'Matte Polycarbonate & Aluminum',
+      'Charge laptop, phone, and earbuds simultaneously with built-in surge protection.',
+      'Bestseller',
+      'Matte White|Space Gray',
+      '/src/assets/images/eris_gadget_smartwatch_1798562241956.jpg',
+    ],
+    [
+      'ER-TOY-903',
+      'Montessori Stacking Set',
+      'Non-toxic painted beechwood rainbow blocks',
+      'Toy',
+      '1650',
+      '',
+      '18',
+      'Safe Toy Studio',
+      'FSC Beechwood',
+      'Smooth-edged wooden toy encouraging balance, color recognition, and open play.',
+      'Safe for 2+',
+      'Natural Multi',
+      '/src/assets/images/eris_toy_wooden_blocks_1798562240284.jpg',
+    ],
+    [
+      'ER-LIF-904',
+      'Matte Desk Lamp Set',
+      'Rechargeable touch-dimmable warm bedside lamp',
+      'Lifestyle Product',
+      '2450',
+      '2800',
+      '16',
+      'Dhaka Design Studio',
+      'Powder-Coated Steel',
+      'Soft ambient desk lighting with USB-C charging and three brightness levels.',
+      'New Arrival',
+      'Warm Cream|Matte Black',
+      '/src/assets/images/eris_lifestyle_lamp_1798562240383.jpg',
+    ],
+    [
+      'ER-TRD-905',
+      'Featured Gift Combo',
+      'Popular everyday gift box ready to ship',
+      'Trending Product',
+      '1990',
+      '2350',
+      '20',
+      'Erisbd.store Studio',
+      'Curated Gift Set',
+      'Bestselling curated essentials packaged for Cash on Delivery across Bangladesh.',
+      'Trending',
+      'Standard',
+      '/src/assets/images/eris_lifestyle_bottle_1798562240106.jpg',
+    ],
+  ];
+
+  const rowsToExport = targetCategory
+    ? samples.filter((r) => r[3] === targetCategory)
+    : samples;
+  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const csv = [
+    headers.join(','),
+    ...(rowsToExport.length > 0 ? rowsToExport : samples.slice(0, 1)).map((r) =>
+      r.map(esc).join(',')
+    ),
+  ].join('\n');
+  const slug = targetCategory
+    ? targetCategory.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    : 'products';
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `erisbd-${slug}-template.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
