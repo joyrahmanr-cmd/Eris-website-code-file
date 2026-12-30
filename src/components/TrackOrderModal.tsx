@@ -1,30 +1,86 @@
 import { Check, Package, Search, Truck, X } from 'lucide-react';
 import { useState } from 'react';
-import type { Order, OrderStatus } from '../types';
+import type { Order, OrderItem, OrderStatus } from '../types';
+import { trackOrderInSupabase } from '../lib/supabase';
 import { formatBDT } from '../utils/store';
 
 interface TrackOrderModalProps {
   open: boolean;
   orders: Order[];
+  supabaseConnected?: boolean;
   onClose: () => void;
+}
+
+interface DisplayOrder {
+  id: string;
+  customerLabel: string;
+  district: string;
+  status: OrderStatus;
+  total: number;
+  items: OrderItem[];
 }
 
 const STEPS: OrderStatus[] = ['Pending', 'Confirmed', 'Shipped', 'Delivered'];
 
-export function TrackOrderModal({ open, orders, onClose }: TrackOrderModalProps) {
+export function TrackOrderModal({
+  open,
+  orders,
+  supabaseConnected = false,
+  onClose,
+}: TrackOrderModalProps) {
   const [query, setQuery] = useState('');
   const [hasSearched, setHasSearched] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [remoteMatches, setRemoteMatches] = useState<DisplayOrder[]>([]);
 
   if (!open) return null;
 
   const q = query.trim().toLowerCase().replace(/\s|-/g, '');
-  const matches = q
-    ? orders.filter(
-        (o) =>
-          o.id.toLowerCase().replace(/-/g, '').includes(q) ||
-          o.phone.replace(/[^\d]/g, '').includes(q)
-      )
+  const localMatches: DisplayOrder[] = q
+    ? orders
+        .filter(
+          (o) =>
+            o.id.toLowerCase().replace(/-/g, '').includes(q) ||
+            o.phone.replace(/[^\d]/g, '').includes(q)
+        )
+        .map((o) => ({
+          id: o.id,
+          customerLabel: o.customerName,
+          district: o.district,
+          status: o.status,
+          total: o.total,
+          items: o.items,
+        }))
     : [];
+
+  const matches = supabaseConnected ? remoteMatches : localMatches;
+
+  const runSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = query.trim();
+    setHasSearched(true);
+    if (!supabaseConnected) return;
+    if (trimmed.length < 4) {
+      setRemoteMatches([]);
+      return;
+    }
+    setSearching(true);
+    try {
+      const results = await trackOrderInSupabase(trimmed);
+      setRemoteMatches(
+        results.map((r) => ({
+          id: r.id,
+          customerLabel: r.customerFirstName,
+          district: r.district || r.deliveryZone,
+          status: r.status,
+          total: r.total,
+          items: r.items,
+        }))
+      );
+    } finally {
+      setSearching(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
@@ -43,16 +99,10 @@ export function TrackOrderModal({ open, orders, onClose }: TrackOrderModalProps)
           Track Your Order
         </h2>
         <p className="mt-1 text-sm text-neutral-500">
-          Enter your Order ID (e.g. <span className="font-mono">ER-1042</span>) or Bangladesh mobile number.
+          Enter your Order ID (e.g. <span className="font-mono">ER-1001</span>) or Bangladesh mobile number.
         </p>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setHasSearched(true);
-          }}
-          className="mt-5 flex gap-2"
-        >
+        <form onSubmit={runSearch} className="mt-5 flex gap-2">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
             <input
@@ -60,24 +110,31 @@ export function TrackOrderModal({ open, orders, onClose }: TrackOrderModalProps)
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                setHasSearched(true);
+                if (!supabaseConnected) {
+                  setHasSearched(true);
+                }
               }}
-              placeholder="ER-1042 or 01712345678"
+              placeholder="ER-1001 or 01XXXXXXXXX"
               className="h-10 w-full rounded-md border border-neutral-300 pl-9 pr-3 text-sm"
             />
           </div>
           <button
             type="submit"
-            className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B]"
+            disabled={searching}
+            className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B] disabled:opacity-60"
           >
-            Track
+            {searching ? 'Checking...' : 'Track'}
           </button>
         </form>
 
         <div className="mt-6 max-h-[55vh] space-y-4 overflow-y-auto">
           {!hasSearched || !q ? (
             <div className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-4 text-xs text-neutral-500">
-              Try sample order IDs: <button type="button" onClick={() => { setQuery('ER-1042'); setHasSearched(true); }} className="font-mono font-medium text-[#16423C] underline">ER-1042</button> or <button type="button" onClick={() => { setQuery('ER-1044'); setHasSearched(true); }} className="font-mono font-medium text-[#16423C] underline">ER-1044</button>
+              Enter the Order ID from your receipt or the mobile number used at checkout.
+            </div>
+          ) : searching ? (
+            <div className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-6 text-center text-sm text-neutral-500">
+              Looking up order status...
             </div>
           ) : matches.length === 0 ? (
             <div className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-6 text-center text-sm text-neutral-600">
@@ -97,7 +154,7 @@ export function TrackOrderModal({ open, orders, onClose }: TrackOrderModalProps)
                         {order.id}
                       </p>
                       <p className="text-xs text-neutral-500">
-                        {order.customerName} · {order.district}
+                        {order.customerLabel} · {order.district}
                       </p>
                     </div>
                     <div className="text-right">

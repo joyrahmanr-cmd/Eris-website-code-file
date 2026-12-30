@@ -5,11 +5,9 @@ import type { ProductCategory, StoreSettings } from '../types';
 interface HeaderProps {
   settings: StoreSettings;
   cartCount: number;
-  activeView: 'home' | 'product' | 'admin';
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onGoHome: (category?: ProductCategory | 'All') => void;
-  onOpenAdmin: () => void;
   onOpenCart: () => void;
   onSearchSubmit: () => void;
 }
@@ -17,11 +15,9 @@ interface HeaderProps {
 export function Header({
   settings,
   cartCount,
-  activeView,
   searchQuery,
   onSearchChange,
   onGoHome,
-  onOpenAdmin,
   onOpenCart,
   onSearchSubmit,
 }: HeaderProps) {
@@ -32,15 +28,18 @@ export function Header({
   const showAnnouncement =
     settings.announcementEnabled && !bannerDismissed && settings.announcementText.trim();
 
-  const navItems: { label: string; action: () => void; isActive?: boolean }[] = [
-    { label: 'Trending', action: () => onGoHome('Trending Product') },
-    { label: 'T-Shirts', action: () => onGoHome('T-Shirt') },
-    { label: 'Bags', action: () => onGoHome('Bags') },
-    { label: 'Lifestyle', action: () => onGoHome('Lifestyle Product') },
-    { label: 'Gadgets', action: () => onGoHome('Electronic Gadget') },
-    { label: 'Toys', action: () => onGoHome('Toy') },
-    { label: 'Admin', action: onOpenAdmin, isActive: activeView === 'admin' },
-  ];
+  const hiddenSet = new Set<ProductCategory>(settings.hiddenCategories ?? []);
+  const navItems: { label: string; category: ProductCategory; action: () => void; isActive?: boolean }[] = (
+    [
+      { label: 'Trending', category: 'Trending Product', action: () => onGoHome('Trending Product') },
+      { label: 'Combo Offer', category: 'Combo Offer', action: () => onGoHome('Combo Offer') },
+      { label: 'T-Shirts', category: 'T-Shirt', action: () => onGoHome('T-Shirt') },
+      { label: 'Bags', category: 'Bags', action: () => onGoHome('Bags') },
+      { label: 'Lifestyle', category: 'Lifestyle Product', action: () => onGoHome('Lifestyle Product') },
+      { label: 'Gadgets', category: 'Electronic Gadget', action: () => onGoHome('Electronic Gadget') },
+      { label: 'Toys', category: 'Toy', action: () => onGoHome('Toy') },
+    ] as const
+  ).filter((item) => !hiddenSet.has(item.category));
 
   return (
     <div className="sticky top-0 z-40 w-full bg-white">
@@ -85,41 +84,51 @@ export function Header({
       )}
 
       <header className="border-b border-neutral-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-10">
-          {/* Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              onGoHome('All');
-            }}
-            className="font-display text-xl font-semibold tracking-tight text-neutral-950 whitespace-nowrap shrink-0 transition-opacity hover:opacity-80"
-          >
-            {settings.storeName}
-          </button>
+        <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:px-6 lg:px-10">
+          {/* Left Group: Mobile Menu + Brand Wordmark + Primary Navigation */}
+          <div className="flex items-center gap-2 sm:gap-4 md:gap-7 lg:gap-9 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              className="flex h-10 w-10 items-center justify-center rounded-md text-neutral-700 hover:bg-neutral-100 md:hidden shrink-0"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
 
-          {/* Navigation Links */}
-          <nav aria-label="Primary" className="hidden md:flex items-center gap-7">
-            {navItems.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={item.action}
-                className={`relative py-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  item.isActive
-                    ? 'text-[#16423C]'
-                    : 'text-neutral-600 hover:text-neutral-950'
-                }`}
-              >
-                {item.label}
-                {item.isActive && (
-                  <span className="absolute inset-x-0 -bottom-0.5 h-px bg-[#16423C]" />
-                )}
-              </button>
-            ))}
-          </nav>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onGoHome('All');
+              }}
+              className="font-display text-xl font-semibold tracking-tight text-neutral-950 whitespace-nowrap shrink-0 transition-opacity hover:opacity-80"
+            >
+              {settings.storeName}
+            </button>
 
-          {/* Search + Text-Only Add to Cart Button (No Bag Icon) */}
+            <nav aria-label="Primary" className="hidden md:flex items-center gap-4 lg:gap-6">
+              {navItems.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.action}
+                  className={`relative py-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    item.isActive
+                      ? 'text-[#16423C]'
+                      : 'text-neutral-600 hover:text-neutral-950'
+                  }`}
+                >
+                  {item.label}
+                  {item.isActive && (
+                    <span className="absolute inset-x-0 -bottom-0.5 h-px bg-[#16423C]" />
+                  )}
+                </button>
+              ))}
+            </nav>
+          </div>
+
+          {/* Right Group: Search + Text-Only Add to Cart Button (No Bag Icon) */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
@@ -137,15 +146,6 @@ export function Header({
             >
               {cartCount > 0 ? `Add to Cart (${cartCount})` : 'Add to Cart'}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
-              className="flex h-10 w-10 items-center justify-center rounded-md text-neutral-700 hover:bg-neutral-100 md:hidden"
-            >
-              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-            </button>
           </div>
         </div>
 
@@ -157,7 +157,7 @@ export function Header({
             }}
             className="border-t border-neutral-200 bg-white px-4 py-3 sm:px-6 lg:px-10"
           >
-            <div className="mx-auto flex max-w-[1440px] items-center gap-2">
+            <div className="flex w-full items-center gap-2">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
                 <input

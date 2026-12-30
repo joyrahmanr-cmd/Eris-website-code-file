@@ -47,6 +47,25 @@ import {
   initGmailAuth,
   sendOrderEmailViaGmailApi,
 } from './utils/gmailAuth';
+import {
+  bulkUpsertProductsInSupabase,
+  deleteCouponInSupabase,
+  deleteOrderInSupabase,
+  deleteProductInSupabase,
+  fetchAdminOrdersAndCoupons,
+  fetchStorefrontFromSupabase,
+  insertOrderInSupabase,
+  insertReviewInSupabase,
+  isSupabaseConfigured,
+  saveSettingsInSupabase,
+  signInAdminWithSupabase,
+  signOutAdminFromSupabase,
+  updateOrderStatusInSupabase,
+  uploadImageToSupabase,
+  upsertCouponInSupabase,
+  upsertProductInSupabase,
+  type SupabaseStatus,
+} from './lib/supabase';
 
 const STORAGE_KEYS = {
   products: 'eris_products_v2',
@@ -67,9 +86,17 @@ export default function App() {
     );
     return seedTees.length > 0 ? [...loaded, ...seedTees] : loaded;
   });
-  const [orders, setOrders] = useState<Order[]>(() =>
-    loadFromStorage(STORAGE_KEYS.orders, INITIAL_ORDERS)
-  );
+  const [orders, setOrders] = useState<Order[]>(() => {
+    const loaded = loadFromStorage(STORAGE_KEYS.orders, INITIAL_ORDERS);
+    const demoSignatures = new Set([
+      'ER-1041:01712345678',
+      'ER-1042:01819876543',
+      'ER-1043:01911223344',
+      'ER-1044:01678901234',
+      'ER-1045:01755667788',
+    ]);
+    return loaded.filter((o) => !demoSignatures.has(`${o.id}:${o.phone}`));
+  });
   const [coupons, setCoupons] = useState<Coupon[]>(() =>
     loadFromStorage(STORAGE_KEYS.coupons, INITIAL_COUPONS)
   );
@@ -94,6 +121,18 @@ export default function App() {
     ) {
       next.announcementText =
         'Free delivery over ৳3,500 · Cash on Delivery · Order on WhatsApp: 01540663054 · Nationwide delivery in Bangladesh';
+    }
+    if (
+      !next.showroomAddress ||
+      next.showroomAddress === 'House 18, Road 11, Banani, Dhaka 1213, Bangladesh'
+    ) {
+      next.showroomAddress = 'Sylhet 3100, Bangladesh';
+    }
+    if (!next.adminPin || next.adminPin === '1234') {
+      next.adminPin = '000000';
+    }
+    if (!next.dhakaDeliveryFee || next.dhakaDeliveryFee === 70) {
+      next.dhakaDeliveryFee = 60;
     }
     return next;
   });
@@ -124,6 +163,32 @@ export default function App() {
   const [gmailToken, setGmailToken] = useState<string | null>(null);
   const [gmailConnecting, setGmailConnecting] = useState(false);
   const [gmailError, setGmailError] = useState<string | null>(null);
+
+  // In-memory Supabase connection & admin session state
+  const [supabaseStatus, setSupabaseStatus] = useState<SupabaseStatus>(
+    isSupabaseConfigured ? 'needs_schema' : 'unconfigured'
+  );
+  const [supabaseAdminEmail, setSupabaseAdminEmail] = useState<string | null>(null);
+  const [supabaseSigningIn, setSupabaseSigningIn] = useState(false);
+  const [supabaseAuthError, setSupabaseAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true;
+    fetchStorefrontFromSupabase(INITIAL_SETTINGS).then((res) => {
+      if (!active) return;
+      setSupabaseStatus(res.status);
+      if (res.status === 'connected') {
+        if (res.products) setProducts(res.products);
+        if (res.coupons) setCoupons(res.coupons);
+        if (res.reviews) setReviews(res.reviews);
+        if (res.settings) setSettings(res.settings);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return initGmailAuth(
@@ -195,6 +260,33 @@ export default function App() {
     setGmailToken(null);
     setGmailError(null);
     showToast('Gmail disconnected');
+  };
+
+  const handleSupabaseSignIn = async (email: string, password: string): Promise<boolean> => {
+    setSupabaseSigningIn(true);
+    setSupabaseAuthError(null);
+    try {
+      const res = await signInAdminWithSupabase(email, password);
+      if (!res.user || !res.isAdmin) {
+        setSupabaseAuthError(res.error || 'Unable to sign in.');
+        return false;
+      }
+      setSupabaseAdminEmail(res.user.email ?? email.trim());
+      const adminData = await fetchAdminOrdersAndCoupons();
+      if (adminData.orders) setOrders(adminData.orders);
+      if (adminData.coupons) setCoupons(adminData.coupons);
+      showToast(`Signed in as ${res.user.email ?? 'Admin'}`);
+      return true;
+    } finally {
+      setSupabaseSigningIn(false);
+    }
+  };
+
+  const handleSupabaseSignOut = async () => {
+    await signOutAdminFromSupabase();
+    setSupabaseAdminEmail(null);
+    setSupabaseAuthError(null);
+    showToast('Signed out of Supabase');
   };
 
   const handleSendGmailEmail = async (params: {
@@ -316,14 +408,6 @@ export default function App() {
     window.setTimeout(() => {
       document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
     }, 40);
-  };
-
-  const handleOpenAdmin = () => {
-    if (window.location.pathname.replace(/\/+$/, '') !== '/admin') {
-      window.history.pushState({}, '', '/admin');
-    }
-    setActiveView('admin');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleGoHome = (category?: ProductCategory | 'All') => {
@@ -493,6 +577,11 @@ export default function App() {
       setAppliedCoupon(null);
     }
     showToast(`Order ${newOrder.id} confirmed!`);
+    if (supabaseStatus === 'connected') {
+      void insertOrderInSupabase(newOrder).then((res) => {
+        if (!res.ok) showToast(`Saved locally; cloud sync error: ${res.error}`);
+      });
+    }
     triggerOrderNotifications(newOrder);
     return newOrder;
   };
@@ -535,6 +624,9 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setOrders((prev) => [order, ...prev]);
+    if (supabaseStatus === 'connected') {
+      void insertOrderInSupabase(order);
+    }
     triggerOrderNotifications(order);
     return newId;
   };
@@ -571,6 +663,9 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setOrders((prev) => [order, ...prev]);
+    if (supabaseStatus === 'connected') {
+      void insertOrderInSupabase(order);
+    }
     triggerOrderNotifications(order);
     showToast(`WhatsApp order ${newId} logged`);
   };
@@ -583,6 +678,9 @@ export default function App() {
       verified: true,
     };
     setReviews((prev) => [newRev, ...prev]);
+    if (supabaseStatus === 'connected') {
+      void insertReviewInSupabase(newRev);
+    }
     showToast('Thank you for your review!');
   };
 
@@ -591,25 +689,42 @@ export default function App() {
       const exists = prev.some((p) => p.id === product.id);
       return exists ? prev.map((p) => (p.id === product.id ? product : p)) : [product, ...prev];
     });
+    if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+      void upsertProductInSupabase(product).then((res) => {
+        showToast(res.ok ? `Saved ${product.title} to Supabase` : `Save failed: ${res.error}`);
+      });
+      return;
+    }
     showToast(`Saved ${product.title}`);
   };
 
   const handleBulkImportProducts = (incoming: Product[]) => {
     if (incoming.length === 0) return;
+    const existingBySku = new Map(products.map((p) => [p.sku.toUpperCase(), p]));
+    const normalizedIncoming = incoming.map((prod) => {
+      const existing = existingBySku.get(prod.sku.toUpperCase());
+      return existing ? { ...prod, id: existing.id } : prod;
+    });
     setProducts((prev) => {
       const bySku = new Map(prev.map((p) => [p.sku.toUpperCase(), p]));
-      incoming.forEach((prod) => {
-        const key = prod.sku.toUpperCase();
-        const existing = bySku.get(key);
-        if (existing) {
-          bySku.set(key, { ...prod, id: existing.id });
-        } else {
-          bySku.set(key, prod);
-        }
+      normalizedIncoming.forEach((prod) => {
+        bySku.set(prod.sku.toUpperCase(), prod);
       });
       return Array.from(bySku.values());
     });
-    showToast(`Imported ${incoming.length} product${incoming.length === 1 ? '' : 's'} from CSV`);
+    if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+      void bulkUpsertProductsInSupabase(normalizedIncoming).then((res) => {
+        showToast(
+          res.ok
+            ? `Imported ${normalizedIncoming.length} product${normalizedIncoming.length === 1 ? '' : 's'} to Supabase`
+            : `Import error: ${res.error}`
+        );
+      });
+      return;
+    }
+    showToast(
+      `Imported ${normalizedIncoming.length} product${normalizedIncoming.length === 1 ? '' : 's'} from CSV`
+    );
   };
 
   const handleDeleteProduct = (productId: string) => {
@@ -619,11 +734,23 @@ export default function App() {
       setSelectedProductId(null);
       setActiveView('home');
     }
+    if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+      void deleteProductInSupabase(productId).then((res) => {
+        showToast(res.ok ? 'Product removed from Supabase' : `Delete failed: ${res.error}`);
+      });
+      return;
+    }
     showToast('Product removed');
   };
 
   const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+    if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+      void updateOrderStatusInSupabase(orderId, status).then((res) => {
+        showToast(res.ok ? `${orderId} marked as ${status}` : `Update failed: ${res.error}`);
+      });
+      return;
+    }
     showToast(`${orderId} marked as ${status}`);
   };
 
@@ -643,11 +770,9 @@ export default function App() {
       <Header
         settings={settings}
         cartCount={cartCount}
-        activeView={activeView}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onGoHome={handleGoHome}
-        onOpenAdmin={handleOpenAdmin}
         onOpenCart={() => setCartOpen(true)}
         onSearchSubmit={handleSearchSubmit}
       />
@@ -666,23 +791,55 @@ export default function App() {
             onUpdateOrderStatus={handleUpdateOrderStatus}
             onDeleteOrder={(id) => {
               setOrders((prev) => prev.filter((o) => o.id !== id));
+              if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+                void deleteOrderInSupabase(id);
+              }
               showToast('Order deleted');
             }}
             onAddCoupon={(c) => {
               setCoupons((prev) => [c, ...prev]);
+              if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+                void upsertCouponInSupabase(c);
+              }
               showToast(`Coupon ${c.code} created`);
             }}
-            onToggleCoupon={(id) =>
-              setCoupons((prev) =>
-                prev.map((c) => (c.id === id ? { ...c, active: !c.active } : c))
-              )
-            }
+            onToggleCoupon={(id) => {
+              setCoupons((prev) => {
+                const next = prev.map((c) => (c.id === id ? { ...c, active: !c.active } : c));
+                const toggled = next.find((c) => c.id === id);
+                if (toggled && supabaseStatus === 'connected' && supabaseAdminEmail) {
+                  void upsertCouponInSupabase(toggled);
+                }
+                return next;
+              });
+            }}
             onDeleteCoupon={(id) => {
               setCoupons((prev) => prev.filter((c) => c.id !== id));
+              if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+                void deleteCouponInSupabase(id);
+              }
               showToast('Coupon removed');
             }}
             onSaveSettings={(next) => {
               setSettings(next);
+              if (
+                selectedCategory !== 'All' &&
+                (next.hiddenCategories ?? []).includes(selectedCategory)
+              ) {
+                setSelectedCategory('All');
+              }
+              if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+                void saveSettingsInSupabase(next).then((res) => {
+                  if (!res.ok) {
+                    showToast(`Save failed: ${res.error}`);
+                  } else if (res.error) {
+                    showToast(res.error);
+                  } else {
+                    showToast('Settings saved to Supabase');
+                  }
+                });
+                return;
+              }
               showToast('Store settings saved');
             }}
             onResetDemoData={handleResetDemoData}
@@ -700,6 +857,13 @@ export default function App() {
               })
             }
             onSendOrderViaGmail={handleSendOrderViaGmail}
+            supabaseStatus={supabaseStatus}
+            supabaseAdminEmail={supabaseAdminEmail}
+            supabaseSigningIn={supabaseSigningIn}
+            supabaseAuthError={supabaseAuthError}
+            onSupabaseSignIn={handleSupabaseSignIn}
+            onSupabaseSignOut={handleSupabaseSignOut}
+            onUploadImage={uploadImageToSupabase}
           />
         ) : activeView === 'product' && selectedProduct ? (
           <ProductDetailPage
@@ -727,6 +891,7 @@ export default function App() {
             <CatalogSection
               products={products}
               selectedCategory={selectedCategory}
+              hiddenCategories={settings.hiddenCategories ?? []}
               onCategoryChange={setSelectedCategory}
               searchQuery={searchQuery}
               onSelectProduct={handleSelectProduct}
@@ -776,6 +941,7 @@ export default function App() {
       <TrackOrderModal
         open={trackOpen}
         orders={orders}
+        supabaseConnected={supabaseStatus === 'connected'}
         onClose={() => setTrackOpen(false)}
       />
 

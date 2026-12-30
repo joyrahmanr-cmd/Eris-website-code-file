@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Database,
   Download,
   Edit3,
   Eye,
@@ -8,6 +9,7 @@ import {
   FolderOpen,
   LayoutDashboard,
   Lock,
+  LogOut,
   Mail,
   MessageCircle,
   Package,
@@ -42,6 +44,7 @@ import {
   parseProductsCSV,
   type BulkCSVResult,
 } from '../utils/store';
+import { slugifyCategory, type SupabaseStatus } from '../lib/supabase';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ProductMedia } from './ProductMedia';
 
@@ -69,12 +72,20 @@ interface AdminPanelProps {
   onDisconnectGmail: () => void;
   onSendTestGmail: (recipient: string) => Promise<{ ok: boolean; error?: string }>;
   onSendOrderViaGmail: (order: Order) => Promise<{ ok: boolean; error?: string }>;
+  supabaseStatus: SupabaseStatus;
+  supabaseAdminEmail: string | null;
+  supabaseSigningIn: boolean;
+  supabaseAuthError: string | null;
+  onSupabaseSignIn: (email: string, password: string) => Promise<boolean>;
+  onSupabaseSignOut: () => Promise<void>;
+  onUploadImage: (file: File, folderPath: string) => Promise<{ url: string | null; error: string | null }>;
 }
 
 type AdminTab = 'overview' | 'products' | 'orders' | 'coupons' | 'settings';
 
 const CATEGORIES: ProductCategory[] = [
   'Trending Product',
+  'Combo Offer',
   'T-Shirt',
   'Bags',
   'Lifestyle Product',
@@ -122,10 +133,21 @@ export function AdminPanel({
   onDisconnectGmail,
   onSendTestGmail,
   onSendOrderViaGmail,
+  supabaseStatus,
+  supabaseAdminEmail,
+  supabaseSigningIn,
+  supabaseAuthError,
+  onSupabaseSignIn,
+  onSupabaseSignOut,
+  onUploadImage,
 }: AdminPanelProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [sbEmail, setSbEmail] = useState(settings.supportEmail || 'joyrahmanr@gmail.com');
+  const [sbPassword, setSbPassword] = useState('');
+  const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [orderSearch, setOrderSearch] = useState('');
@@ -263,7 +285,12 @@ export function AdminPanel({
             ],
       images: defaultImgs,
       featured: chosenCategory === 'Trending Product',
-      tag: chosenCategory === 'Trending Product' ? 'Trending' : 'New Arrival',
+      tag:
+        chosenCategory === 'Trending Product'
+          ? 'Trending'
+          : chosenCategory === 'Combo Offer'
+          ? 'Combo Offer'
+          : 'New Arrival',
       createdAt: new Date().toISOString(),
     });
   };
@@ -337,8 +364,48 @@ export function AdminPanel({
     return products.filter((p) => p.category === selectedAdminCategory);
   }, [products, selectedAdminCategory]);
 
-  const handleImageUpload = (slotIndex: number, file: File) => {
+  const hiddenCategories = settings.hiddenCategories ?? [];
+
+  const toggleCategoryVisibility = (category: ProductCategory) => {
+    const isHidden = hiddenCategories.includes(category);
+    const nextHidden = isHidden
+      ? hiddenCategories.filter((c) => c !== category)
+      : [...hiddenCategories, category];
+    const nextSettings: StoreSettings = {
+      ...settings,
+      hiddenCategories: nextHidden,
+    };
+    setDraftSettings((curr) => ({ ...curr, hiddenCategories: nextHidden }));
+    onSaveSettings(nextSettings);
+  };
+
+  const handleImageUpload = async (slotIndex: number, file: File) => {
     if (!editingProduct) return;
+    setUploadError(null);
+
+    if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+      const slotKey = `prod-${slotIndex}`;
+      setUploadingSlot(slotKey);
+      const folder = `${slugifyCategory(editingProduct.category)}/${editingProduct.id}`;
+      const res = await onUploadImage(file, folder);
+      setUploadingSlot(null);
+      if (res.error || !res.url) {
+        setUploadError(res.error || 'Image upload failed. Please try again.');
+        return;
+      }
+      setEditingProduct((curr) => {
+        if (!curr) return curr;
+        const nextImages = [...curr.images];
+        nextImages[slotIndex] = {
+          ...nextImages[slotIndex],
+          url: res.url!,
+          isSpecCard: false,
+        };
+        return { ...curr, images: nextImages };
+      });
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
@@ -389,7 +456,10 @@ export function AdminPanel({
     setNewCouponDesc('');
   };
 
-  if (!unlocked) {
+  const isAuthorized =
+    supabaseStatus === 'connected' ? Boolean(supabaseAdminEmail) : unlocked;
+
+  if (!isAuthorized) {
     return (
       <div className="min-h-[80vh] bg-[#FAFAFA] px-4 py-16 flex items-center justify-center">
         <div className="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-8 shadow-sm">
@@ -399,50 +469,116 @@ export function AdminPanel({
           <h1 className="mt-4 font-display text-2xl font-medium text-neutral-950">
             Admin Panel
           </h1>
-          <p className="mt-1 text-sm text-neutral-500">
-            Enter your store PIN to manage products, 5-photo galleries, orders, and settings.
-          </p>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (pinInput.trim() === settings.adminPin) {
-                setUnlocked(true);
-                setPinError('');
-              } else {
-                setPinError(`Incorrect PIN. Default demo PIN is ${settings.adminPin}.`);
-              }
-            }}
-            className="mt-6 space-y-3"
-          >
-            <div>
-              <label className="block text-xs font-medium text-neutral-700">Admin PIN</label>
-              <input
-                type="password"
-                value={pinInput}
-                onChange={(e) => {
-                  setPinInput(e.target.value);
-                  setPinError('');
+          {supabaseStatus === 'connected' ? (
+            <>
+              <p className="mt-1 text-sm text-neutral-500">
+                Sign in with your Supabase admin account to manage live products, photos, orders, and settings.
+              </p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const ok = await onSupabaseSignIn(sbEmail, sbPassword);
+                  if (ok) {
+                    setSbPassword('');
+                    setUnlocked(true);
+                  }
                 }}
-                placeholder="Enter PIN (default: 1234)"
-                className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums tracking-widest"
-              />
-            </div>
-            {pinError && <p className="text-xs text-red-600">{pinError}</p>}
-            <button
-              type="submit"
-              className="h-10 w-full rounded-md bg-[#16423C] text-sm font-medium text-white hover:bg-[#0F2F2B]"
-            >
-              Sign In to Dashboard
-            </button>
-            <button
-              type="button"
-              onClick={() => setUnlocked(true)}
-              className="h-10 w-full rounded-md border border-neutral-300 bg-white text-sm font-medium text-neutral-800 hover:bg-neutral-50"
-            >
-              Quick Demo Access
-            </button>
-          </form>
+                className="mt-6 space-y-3"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Admin Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={sbEmail}
+                    onChange={(e) => setSbEmail(e.target.value)}
+                    placeholder="joyrahmanr@gmail.com"
+                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={sbPassword}
+                    onChange={(e) => setSbPassword(e.target.value)}
+                    placeholder="Enter Supabase password"
+                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm"
+                  />
+                </div>
+                {supabaseAuthError && (
+                  <p className="text-xs text-red-600">{supabaseAuthError}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={supabaseSigningIn}
+                  className="h-10 w-full rounded-md bg-[#16423C] text-sm font-medium text-white hover:bg-[#0F2F2B] disabled:opacity-60"
+                >
+                  {supabaseSigningIn ? 'Signing in...' : 'Sign In to Dashboard'}
+                </button>
+              </form>
+              <p className="mt-4 rounded-md bg-[#FAFAFA] p-3 text-xs text-neutral-500">
+                First time? Create your admin user (<span className="font-medium text-neutral-700">joyrahmanr@gmail.com</span>) inside Supabase Dashboard → Authentication → Users.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="mt-1 text-sm text-neutral-500">
+                Enter your store PIN to manage products, 5-photo galleries, orders, and settings.
+              </p>
+              {supabaseStatus === 'needs_schema' && (
+                <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Supabase is linked. Run <span className="font-mono font-medium">supabase/schema.sql</span> once in your Supabase SQL Editor to turn on live database sync and image uploads.
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (pinInput.trim() === settings.adminPin) {
+                    setUnlocked(true);
+                    setPinError('');
+                  } else {
+                    setPinError('Incorrect PIN. Please try again.');
+                  }
+                }}
+                className="mt-6 space-y-3"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">Admin PIN</label>
+                  <input
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => {
+                      setPinInput(e.target.value);
+                      setPinError('');
+                    }}
+                    placeholder="Enter Admin PIN"
+                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums tracking-widest"
+                  />
+                </div>
+                {pinError && <p className="text-xs text-red-600">{pinError}</p>}
+                <button
+                  type="submit"
+                  className="h-10 w-full rounded-md bg-[#16423C] text-sm font-medium text-white hover:bg-[#0F2F2B]"
+                >
+                  Sign In to Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUnlocked(true)}
+                  className="h-10 w-full rounded-md border border-neutral-300 bg-white text-sm font-medium text-neutral-800 hover:bg-neutral-50"
+                >
+                  Quick Demo Access
+                </button>
+              </form>
+            </>
+          )}
 
           <button
             type="button"
@@ -665,35 +801,43 @@ export function AdminPanel({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-neutral-100">
-                        {orders.slice(0, 5).map((o) => (
-                          <tr key={o.id} className="hover:bg-neutral-50/70">
-                            <td className="py-2.5 pr-3 font-mono text-xs font-medium text-neutral-900">
-                              {o.id}
-                            </td>
-                            <td className="py-2.5 px-3 text-xs text-neutral-800">
-                              {o.customerName}
-                            </td>
-                            <td className="py-2.5 px-3 text-xs text-neutral-500">{o.district}</td>
-                            <td className="py-2.5 px-3 text-right font-medium text-xs tabular-nums text-neutral-950">
-                              {formatBDT(o.total)}
-                            </td>
-                            <td className="py-2.5 pl-3">
-                              <select
-                                value={o.status}
-                                onChange={(e) =>
-                                  onUpdateOrderStatus(o.id, e.target.value as OrderStatus)
-                                }
-                                className={`rounded px-2 py-1 text-xs font-medium ${statusBadgeStyle(o.status)}`}
-                              >
-                                {ORDER_STATUSES.map((st) => (
-                                  <option key={st} value={st}>
-                                    {st}
-                                  </option>
-                                ))}
-                              </select>
+                        {orders.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-10 text-center text-xs text-neutral-500">
+                              No real orders yet. Customer checkout and WhatsApp orders will appear here.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          orders.slice(0, 5).map((o) => (
+                            <tr key={o.id} className="hover:bg-neutral-50/70">
+                              <td className="py-2.5 pr-3 font-mono text-xs font-medium text-neutral-900">
+                                {o.id}
+                              </td>
+                              <td className="py-2.5 px-3 text-xs text-neutral-800">
+                                {o.customerName}
+                              </td>
+                              <td className="py-2.5 px-3 text-xs text-neutral-500">{o.district}</td>
+                              <td className="py-2.5 px-3 text-right font-medium text-xs tabular-nums text-neutral-950">
+                                {formatBDT(o.total)}
+                              </td>
+                              <td className="py-2.5 pl-3">
+                                <select
+                                  value={o.status}
+                                  onChange={(e) =>
+                                    onUpdateOrderStatus(o.id, e.target.value as OrderStatus)
+                                  }
+                                  className={`rounded px-2 py-1 text-xs font-medium ${statusBadgeStyle(o.status)}`}
+                                >
+                                  {ORDER_STATUSES.map((st) => (
+                                    <option key={st} value={st}>
+                                      {st}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -754,9 +898,10 @@ export function AdminPanel({
               </div>
 
               {/* Category Folder Grid */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
                 {CATEGORIES.map((category) => {
                   const active = selectedAdminCategory === category;
+                  const isHidden = hiddenCategories.includes(category);
                   const count =
                     category === 'Trending Product'
                       ? products.filter((p) => p.featured || p.category === 'Trending Product')
@@ -764,37 +909,77 @@ export function AdminPanel({
                       : products.filter((p) => p.category === category).length;
 
                   return (
-                    <button
+                    <div
                       key={category}
-                      type="button"
-                      onClick={() => setSelectedAdminCategory(active ? 'All' : category)}
-                      className={`flex flex-col items-start rounded-lg border p-3.5 text-left transition-colors ${
+                      className={`flex flex-col rounded-lg border transition-colors ${
                         active
                           ? 'border-[#16423C] bg-[#EEF4F2]'
+                          : isHidden
+                          ? 'border-neutral-200 bg-neutral-50/80'
                           : 'border-neutral-200 bg-white hover:border-neutral-400'
                       }`}
                     >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        {active ? (
-                          <FolderOpen className="h-5 w-5 text-[#16423C]" />
-                        ) : (
-                          <Folder className="h-5 w-5 text-neutral-500" />
-                        )}
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${
-                            active
-                              ? 'bg-[#16423C] text-white'
-                              : 'bg-neutral-100 text-neutral-700'
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAdminCategory(active ? 'All' : category)}
+                        className="flex flex-1 flex-col items-start p-3.5 text-left"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          {active ? (
+                            <FolderOpen className="h-5 w-5 text-[#16423C]" />
+                          ) : (
+                            <Folder
+                              className={`h-5 w-5 ${isHidden ? 'text-neutral-300' : 'text-neutral-500'}`}
+                            />
+                          )}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${
+                              active
+                                ? 'bg-[#16423C] text-white'
+                                : 'bg-neutral-100 text-neutral-700'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </div>
+                        <p
+                          className={`mt-3 text-sm font-semibold ${
+                            isHidden ? 'text-neutral-400 line-through' : 'text-neutral-950'
                           }`}
                         >
-                          {count}
+                          {category}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-neutral-500">
+                          {active ? 'Viewing category' : 'Click to open'}
+                        </p>
+                      </button>
+
+                      <div className="flex items-center justify-between border-t border-neutral-200/80 px-3.5 py-2">
+                        <span
+                          className={`text-[11px] font-medium ${
+                            isHidden ? 'text-neutral-400' : 'text-[#16423C]'
+                          }`}
+                        >
+                          {isHidden ? 'Hidden' : 'Visible'}
                         </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={!isHidden}
+                          aria-label={`${isHidden ? 'Show' : 'Hide'} ${category} on storefront`}
+                          onClick={() => toggleCategoryVisibility(category)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                            isHidden ? 'bg-neutral-300' : 'bg-[#16423C]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                              isHidden ? 'translate-x-1' : 'translate-x-4.5'
+                            }`}
+                          />
+                        </button>
                       </div>
-                      <p className="mt-3 text-sm font-semibold text-neutral-950">{category}</p>
-                      <p className="mt-0.5 text-[11px] text-neutral-500">
-                        {active ? 'Viewing category' : 'Click to open'}
-                      </p>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -997,7 +1182,9 @@ export function AdminPanel({
                       {filteredOrders.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="py-10 text-center text-sm text-neutral-500">
-                            No orders match the current filter.
+                            {orders.length === 0
+                              ? 'No real orders yet. Customer orders placed via checkout or WhatsApp will appear here.'
+                              : 'No orders match the current filter.'}
                           </td>
                         </tr>
                       ) : (
@@ -1215,6 +1402,89 @@ export function AdminPanel({
                 </button>
               </div>
 
+              <div className="rounded-lg border border-neutral-200 bg-white p-6">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#EEF4F2] text-[#16423C]">
+                      <Database className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2 className="font-sans text-sm font-semibold text-neutral-950">
+                        Supabase Database &amp; Image Storage
+                      </h2>
+                      <p className="mt-0.5 text-xs text-neutral-600">
+                        {supabaseStatus === 'connected'
+                          ? supabaseAdminEmail
+                            ? `Connected and signed in as ${supabaseAdminEmail}. Product uploads save to the product-images bucket.`
+                            : 'Supabase tables are live. Sign in with your admin email to edit products and upload photos.'
+                          : supabaseStatus === 'needs_schema'
+                          ? 'Supabase project is linked, waiting for supabase/schema.sql to be run once in your Supabase SQL Editor.'
+                          : 'Running in local browser storage mode.'}
+                      </p>
+                    </div>
+                  </div>
+                  {supabaseAdminEmail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSupabaseSignOut();
+                        setUnlocked(false);
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Sign Out
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-4 rounded-lg border border-neutral-200 bg-white p-6">
+                <div>
+                  <h2 className="font-sans text-sm font-semibold text-neutral-950">
+                    Storefront Category Visibility
+                  </h2>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Turn off any category to immediately hide it and its products from customers across the navigation, catalog, hero slider, and footer.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {CATEGORIES.map((category) => {
+                    const isHidden = hiddenCategories.includes(category);
+                    return (
+                      <div
+                        key={category}
+                        className="flex items-center justify-between rounded-md border border-neutral-200 px-3.5 py-2.5"
+                      >
+                        <span
+                          className={`text-sm font-medium ${
+                            isHidden ? 'text-neutral-400 line-through' : 'text-neutral-900'
+                          }`}
+                        >
+                          {category}
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={!isHidden}
+                          aria-label={`${isHidden ? 'Show' : 'Hide'} ${category}`}
+                          onClick={() => toggleCategoryVisibility(category)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                            isHidden ? 'bg-neutral-300' : 'bg-[#16423C]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                              isHidden ? 'translate-x-1' : 'translate-x-4.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="space-y-5 rounded-lg border border-neutral-200 bg-white p-6">
                 <h2 className="font-sans text-sm font-semibold text-neutral-950">
                   Brand &amp; Announcement Bar
@@ -1412,13 +1682,25 @@ export function AdminPanel({
                           </select>
                           <label className="inline-flex h-9 cursor-pointer items-center gap-1 rounded border border-neutral-300 bg-white px-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100 shrink-0">
                             <Upload className="h-3.5 w-3.5" />
+                            {uploadingSlot === `hero-${idx}` && <span>...</span>}
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/jpeg,image/png,image/webp,image/gif"
                               className="hidden"
-                              onChange={(e) => {
+                              onChange={async (e) => {
                                 const file = e.target.files?.[0];
                                 if (!file) return;
+                                if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+                                  setUploadingSlot(`hero-${idx}`);
+                                  const res = await onUploadImage(file, 'hero');
+                                  setUploadingSlot(null);
+                                  if (res.url) {
+                                    const next = [...draftSettings.heroSlides];
+                                    next[idx] = { ...slide, image: res.url };
+                                    setDraftSettings({ ...draftSettings, heroSlides: next });
+                                  }
+                                  return;
+                                }
                                 const reader = new FileReader();
                                 reader.onload = () => {
                                   if (typeof reader.result !== 'string') return;
@@ -1844,8 +2126,15 @@ export function AdminPanel({
                 Product Gallery (5 Image Slots)
               </h3>
               <p className="mt-0.5 text-xs text-neutral-500">
-                Paste image URLs or upload local photos for each slot shown on the product page.
+                {supabaseStatus === 'connected' && supabaseAdminEmail
+                  ? 'Upload photos directly to Supabase Storage (product-images bucket) or paste image URLs.'
+                  : 'Paste image URLs or upload local photos for each slot shown on the product page.'}
               </p>
+              {uploadError && (
+                <p className="mt-2 rounded bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {uploadError}
+                </p>
+              )}
 
               <div className="mt-4 space-y-3">
                 {editingProduct.images.map((img, idx) => (
@@ -1884,10 +2173,11 @@ export function AdminPanel({
                     <div className="flex items-center gap-2 shrink-0">
                       <label className="inline-flex h-9 cursor-pointer items-center gap-1 rounded border border-neutral-300 bg-white px-2.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100">
                         <Upload className="h-3.5 w-3.5" />
-                        Upload
+                        {uploadingSlot === `prod-${idx}` ? 'Uploading...' : 'Upload'}
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          disabled={uploadingSlot === `prod-${idx}`}
                           className="hidden"
                           onChange={(e) => {
                             const file = e.target.files?.[0];

@@ -26,7 +26,15 @@ export function Hero({
   onSelectProduct,
   onOpenTrackOrder,
 }: HeroProps) {
-  const slides: HeroSlide[] = settings.heroSlides ?? [];
+  const hiddenSet = new Set<ProductCategory>(settings.hiddenCategories ?? []);
+  const slides: HeroSlide[] = (settings.heroSlides ?? []).filter((slide) => {
+    if (slide.category && hiddenSet.has(slide.category)) return false;
+    if (slide.productId) {
+      const prod = products.find((p) => p.id === slide.productId);
+      if (prod && hiddenSet.has(prod.category)) return false;
+    }
+    return true;
+  });
   const intervalSec = Math.max(3, Math.min(60, Number(settings.heroSlideIntervalSec) || 10));
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -214,7 +222,7 @@ export function Hero({
 
         {/* Minimal 4-item bar */}
         <div className="grid grid-cols-2 divide-x divide-neutral-200 border-t border-neutral-200 sm:grid-cols-4 text-center text-xs font-medium text-neutral-700">
-          <div className="px-3 py-3.5">Dhaka {formatBDT(settings.dhakaDeliveryFee)} · Outside {formatBDT(settings.outsideDhakaDeliveryFee)}</div>
+          <div className="px-3 py-3.5">Dhaka ৳60–৳100 · Outside {formatBDT(settings.outsideDhakaDeliveryFee)}</div>
           <div className="px-3 py-3.5">Cash on Delivery</div>
           <div className="px-3 py-3.5">7-Day Exchange</div>
           <button

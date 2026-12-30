@@ -202,12 +202,13 @@ export function generateOrderId(existingOrders: Order[]): string {
     const match = o.id.match(/(\d+)$/);
     const num = match ? parseInt(match[1], 10) : 1000;
     return Math.max(max, num);
-  }, 1042);
+  }, 1000);
   return `ER-${maxNum + 1}`;
 }
 
 const VALID_CATEGORIES: ProductCategory[] = [
   'Trending Product',
+  'Combo Offer',
   'T-Shirt',
   'Bags',
   'Lifestyle Product',
@@ -217,6 +218,9 @@ const VALID_CATEGORIES: ProductCategory[] = [
 
 function normalizeCategory(raw: string): ProductCategory {
   const clean = raw.trim().toLowerCase();
+  if (clean.includes('combo') || clean.includes('bundle') || clean.includes('offer')) {
+    return 'Combo Offer';
+  }
   if (clean.includes('trending') || clean.includes('popular') || clean.includes('bestseller')) {
     return 'Trending Product';
   }
@@ -562,6 +566,21 @@ export function downloadProductCSVTemplate(targetCategory?: ProductCategory): vo
       'Bestselling curated essentials packaged for Cash on Delivery across Bangladesh.',
       'Trending',
       'Standard',
+      '/src/assets/images/eris_lifestyle_bottle_1798562240106.jpg',
+    ],
+    [
+      'ER-CMB-906',
+      'Essential Everyday Combo Offer',
+      '2-piece value bundle with discounted combo pricing',
+      'Combo Offer',
+      '1490',
+      '1950',
+      '25',
+      'Sylhet 3100, Bangladesh',
+      'Curated Value Bundle',
+      'Two customer-favorite essentials paired together in one money-saving combo pack.',
+      'Combo Offer',
+      'Pack of 2|Pack of 3',
       '/src/assets/images/eris_lifestyle_bottle_1798562240106.jpg',
     ],
   ];

@@ -1,4 +1,4 @@
-import { Mail, MessageCircle } from 'lucide-react';
+import { Mail, MapPin, MessageCircle } from 'lucide-react';
 import type { ProductCategory, StoreSettings } from '../types';
 import { buildWhatsAppUrl } from '../utils/store';
 
@@ -43,6 +43,12 @@ export function Footer({
                 <Mail className="h-3.5 w-3.5 text-[#16423C]" />
                 <span>{settings.supportEmail}</span>
               </a>
+              {settings.showroomAddress && (
+                <span className="inline-flex items-center gap-1.5 text-neutral-600">
+                  <MapPin className="h-3.5 w-3.5 text-[#16423C]" />
+                  <span>{settings.showroomAddress}</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -51,14 +57,18 @@ export function Footer({
               [
                 'All',
                 'Trending Product',
+                'Combo Offer',
                 'T-Shirt',
                 'Bags',
                 'Lifestyle Product',
                 'Electronic Gadget',
                 'Toy',
               ] as const
-            ).map(
-              (cat) => (
+            )
+              .filter(
+                (cat) => cat === 'All' || !(settings.hiddenCategories ?? []).includes(cat)
+              )
+              .map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -67,8 +77,7 @@ export function Footer({
                 >
                   {cat === 'All' ? 'All' : cat}
                 </button>
-              )
-            )}
+              ))}
             <button type="button" onClick={onOpenTrackOrder} className="hover:text-[#16423C]">
               Track Order
             </button>

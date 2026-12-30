@@ -251,7 +251,7 @@ export function CartDrawer({
                 <dd>
                   {remainingForFree === 0
                     ? 'Free'
-                    : `Dhaka ${formatBDT(settings.dhakaDeliveryFee)} · Outside ${formatBDT(settings.outsideDhakaDeliveryFee)}`}
+                    : `Dhaka ৳60–৳100 · Outside ${formatBDT(settings.outsideDhakaDeliveryFee)}`}
                 </dd>
               </div>
             </dl>

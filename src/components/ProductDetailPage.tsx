@@ -484,7 +484,7 @@ export function ProductDetailPage({
                 <span className="font-medium tabular-nums">
                   {product.price * quantity >= settings.freeDeliveryThreshold
                     ? 'Free'
-                    : formatBDT(settings.dhakaDeliveryFee)}
+                    : '৳60–৳100'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3">

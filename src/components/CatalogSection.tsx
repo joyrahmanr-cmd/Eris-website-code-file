@@ -7,6 +7,7 @@ export type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'newest';
 interface CatalogSectionProps {
   products: Product[];
   selectedCategory: ProductCategory | 'All';
+  hiddenCategories?: ProductCategory[];
   onCategoryChange: (category: ProductCategory | 'All') => void;
   searchQuery?: string;
   onSelectProduct: (product: Product) => void;
@@ -15,6 +16,7 @@ interface CatalogSectionProps {
 const CATEGORIES: (ProductCategory | 'All')[] = [
   'All',
   'Trending Product',
+  'Combo Offer',
   'T-Shirt',
   'Bags',
   'Lifestyle Product',
@@ -25,12 +27,18 @@ const CATEGORIES: (ProductCategory | 'All')[] = [
 export function CatalogSection({
   products,
   selectedCategory,
+  hiddenCategories = [],
   onCategoryChange,
   searchQuery = '',
   onSelectProduct,
 }: CatalogSectionProps) {
+  const hiddenSet = new Set<ProductCategory>(hiddenCategories);
+  const visibleCategories = CATEGORIES.filter(
+    (category) => category === 'All' || !hiddenSet.has(category)
+  );
   const q = searchQuery.trim().toLowerCase();
   const filteredProducts = products.filter((p) => {
+    if (hiddenSet.has(p.category)) return false;
     const catMatch =
       selectedCategory === 'All' ||
       (selectedCategory === 'Trending Product'
@@ -57,7 +65,7 @@ export function CatalogSection({
           aria-label="Product categories"
           className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {CATEGORIES.map((category) => {
+          {visibleCategories.map((category) => {
             const active = selectedCategory === category;
             return (
               <button

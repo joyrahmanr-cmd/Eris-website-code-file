@@ -1,5 +1,6 @@
 export type ProductCategory =
   | 'Trending Product'
+  | 'Combo Offer'
   | 'T-Shirt'
   | 'Bags'
   | 'Lifestyle Product'
@@ -157,4 +158,5 @@ export interface StoreSettings {
   bkashNumber: string;
   nagadNumber: string;
   adminPin: string;
+  hiddenCategories?: ProductCategory[];
 }

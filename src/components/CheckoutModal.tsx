@@ -583,7 +583,14 @@ export function CheckoutModal({
                     </div>
                   )}
                   <div className="flex justify-between text-neutral-600">
-                    <dt>Delivery ({deliveryZone})</dt>
+                    <dt>
+                      Delivery ({deliveryZone})
+                      {deliveryZone === 'Inside Dhaka' && deliveryFee > 0 && (
+                        <span className="block text-[11px] text-neutral-400">
+                          ৳60–৳100 depending on weight &amp; area
+                        </span>
+                      )}
+                    </dt>
                     <dd>{deliveryFee === 0 ? 'Free' : formatBDT(deliveryFee)}</dd>
                   </div>
                   <div className="flex justify-between border-t border-neutral-200 pt-3 text-lg font-semibold text-neutral-950">
