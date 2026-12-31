@@ -138,12 +138,18 @@ export function CartDrawer({
                   key={`${item.productId}-${item.variantId}`}
                   className="flex gap-4 py-4 first:pt-0"
                 >
-                  <img
-                    src={item.image}
-                    alt={item.title}
-                    referrerPolicy="no-referrer"
-                    className="h-20 w-20 shrink-0 rounded-md border border-neutral-200 object-cover bg-[#F5F5F3]"
-                  />
+                  {item.image ? (
+                    <img
+                      src={item.image}
+                      alt={item.title}
+                      referrerPolicy="no-referrer"
+                      className="h-20 w-20 shrink-0 rounded-md border border-neutral-200 object-cover bg-[#F5F5F3]"
+                    />
+                  ) : (
+                    <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-md border border-neutral-200 bg-[#F5F5F3] text-[10px] font-medium text-neutral-500">
+                      No image
+                    </div>
+                  )}
                   <div className="flex min-w-0 flex-1 flex-col">
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="line-clamp-1 font-sans text-sm font-semibold text-neutral-950">

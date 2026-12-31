@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Check,
   Database,
   Download,
   Edit3,
@@ -8,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   LayoutDashboard,
+  Link2,
   Lock,
   LogOut,
   Mail,
@@ -31,12 +33,14 @@ import type {
   OrderStatus,
   Product,
   ProductCategory,
+  ProductColorOption,
   ProductImage,
   ProductVariant,
   StoreSettings,
 } from '../types';
 import {
   buildOrderCustomerMessage,
+  buildProductShareUrl,
   buildWhatsAppUrl,
   downloadProductCSVTemplate,
   exportOrdersToCSV,
@@ -58,6 +62,7 @@ interface AdminPanelProps {
   onBulkImportProducts: (products: Product[]) => void;
   onDeleteProduct: (productId: string) => void;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  onUpdateOrderCourier: (orderId: string, courierName: string, trackingCode: string) => void;
   onDeleteOrder: (orderId: string) => void;
   onAddCoupon: (coupon: Coupon) => void;
   onToggleCoupon: (couponId: string) => void;
@@ -88,11 +93,27 @@ const CATEGORIES: ProductCategory[] = [
   'Combo Offer',
   'T-Shirt',
   'Bags',
+  'Jewelry',
   'Lifestyle Product',
   'Electronic Gadget',
   'Toy',
 ];
 const ORDER_STATUSES: OrderStatus[] = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
+
+const PRESET_COLORS: Array<{ name: string; hex: string }> = [
+  { name: 'Black', hex: '#171717' },
+  { name: 'White', hex: '#FFFFFF' },
+  { name: 'Cream', hex: '#F5EFE6' },
+  { name: 'Navy', hex: '#1E3A5F' },
+  { name: 'Olive', hex: '#556B2F' },
+  { name: 'Brown', hex: '#7C4A27' },
+  { name: 'Maroon', hex: '#7F1D1D' },
+  { name: 'Gold', hex: '#D4AF37' },
+  { name: 'Silver', hex: '#C0C0C0' },
+  { name: 'Rose Gold', hex: '#E0A899' },
+  { name: 'Pink', hex: '#EC4899' },
+  { name: 'Sky Blue', hex: '#38BDF8' },
+];
 
 function statusBadgeStyle(status: OrderStatus): string {
   switch (status) {
@@ -119,6 +140,7 @@ export function AdminPanel({
   onBulkImportProducts,
   onDeleteProduct,
   onUpdateOrderStatus,
+  onUpdateOrderCourier,
   onDeleteOrder,
   onAddCoupon,
   onToggleCoupon,
@@ -153,6 +175,10 @@ export function AdminPanel({
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'All'>('All');
   const [inspectingOrder, setInspectingOrder] = useState<Order | null>(null);
+  const [courierDraftName, setCourierDraftName] = useState('Steadfast');
+  const [courierDraftCode, setCourierDraftCode] = useState('');
+  const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
+  const [copiedCatalogUrl, setCopiedCatalogUrl] = useState(false);
 
   // Product editor modal
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -191,7 +217,10 @@ export function AdminPanel({
     if (!unlocked || tab !== 'settings') return;
     let active = true;
     fetch('/api/orders/notify-status')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
       .then((data) => {
         if (active && data) setNotifyStatus(data);
       })
@@ -283,6 +312,7 @@ export function AdminPanel({
               { id: `${id}-v1`, label: 'Standard', skuSuffix: 'STD', stock: 10 },
               { id: `${id}-v2`, label: 'Large', skuSuffix: 'LG', stock: 5 },
             ],
+      colors: [],
       images: defaultImgs,
       featured: chosenCategory === 'Trending Product',
       tag:
@@ -429,6 +459,9 @@ export function AdminPanel({
       ...editingProduct,
       title: editingProduct.title.trim(),
       stock: editingProduct.variants.length > 0 ? totalVariantStock : editingProduct.stock,
+      colors: (editingProduct.colors ?? [])
+        .filter((c) => c.name.trim())
+        .map((c) => ({ ...c, name: c.name.trim() })),
       images: editingProduct.images.filter((img) => img.url.trim() || img.isSpecCard),
     });
     setEditingProduct(null);
@@ -1076,6 +1109,29 @@ export function AdminPanel({
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(
+                                        buildProductShareUrl(product)
+                                      );
+                                      setCopiedProductId(product.id);
+                                      setTimeout(() => setCopiedProductId(null), 2000);
+                                    } catch {
+                                      // Ignore clipboard failures
+                                    }
+                                  }}
+                                  title="Copy shareable link for Facebook Ads"
+                                  aria-label={`Copy share link for ${product.title}`}
+                                  className="rounded p-2 text-neutral-600 hover:bg-neutral-100 hover:text-[#16423C]"
+                                >
+                                  {copiedProductId === product.id ? (
+                                    <Check className="h-4 w-4 text-[#15803D]" />
+                                  ) : (
+                                    <Link2 className="h-4 w-4" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setIsNewProduct(false);
                                     const padded = [...product.images];
@@ -1091,6 +1147,7 @@ export function AdminPanel({
                                       ...product,
                                       images: padded.slice(0, 5),
                                       variants: [...product.variants],
+                                      colors: Array.isArray(product.colors) ? [...product.colors] : [],
                                     });
                                   }}
                                   aria-label={`Edit ${product.title}`}
@@ -1232,12 +1289,22 @@ export function AdminPanel({
                                   </option>
                                 ))}
                               </select>
+                              {(order.courierName || order.trackingCode) && (
+                                <span className="mt-1 block font-mono text-[10px] text-neutral-500">
+                                  {order.courierName || 'Courier'}
+                                  {order.trackingCode ? `: ${order.trackingCode}` : ''}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 pl-3 pr-5 text-right">
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => setInspectingOrder(order)}
+                                  onClick={() => {
+                                    setInspectingOrder(order);
+                                    setCourierDraftName(order.courierName || 'Steadfast');
+                                    setCourierDraftCode(order.trackingCode || '');
+                                  }}
                                   aria-label={`Inspect order ${order.id}`}
                                   className="rounded p-2 text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950"
                                 >
@@ -1981,6 +2048,60 @@ export function AdminPanel({
                 </div>
               </div>
 
+              {/* Meta Product Catalog Feed URL */}
+              <div className="rounded-lg border border-neutral-200 bg-white p-5 space-y-2.5">
+                <div>
+                  <h2 className="font-sans text-sm font-semibold text-neutral-950">
+                    Meta Product Catalog Feed
+                  </h2>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Paste this live read-only feed URL into Meta Commerce Manager → Data Sources → Data Feed for automatic retargeting ads and Facebook/Instagram Shop tagging. Hidden categories are automatically excluded.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    readOnly
+                    value={
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/api/meta-catalog`
+                        : 'https://erisbd.store/api/meta-catalog'
+                    }
+                    aria-label="Meta product catalog feed URL"
+                    className="h-9 flex-1 rounded-md border border-neutral-300 bg-[#FAFAFA] px-3 font-mono text-xs text-neutral-800"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const feedUrl =
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}/api/meta-catalog`
+                          : 'https://erisbd.store/api/meta-catalog';
+                      try {
+                        await navigator.clipboard.writeText(feedUrl);
+                        setCopiedCatalogUrl(true);
+                        setTimeout(() => setCopiedCatalogUrl(false), 2000);
+                      } catch {
+                        // Ignore clipboard failures
+                      }
+                    }}
+                    className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                  >
+                    {copiedCatalogUrl ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                        Copied Feed URL
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="h-3.5 w-3.5" />
+                        Copy Feed URL
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center gap-4">
                 <button
                   type="submit"
@@ -2191,18 +2312,150 @@ export function AdminPanel({
               </div>
             </div>
 
+            {/* Color Options Editor */}
+            <div className="border-t border-neutral-200 pt-5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-sans text-sm font-semibold text-neutral-950">
+                    Color Options (optional)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Add colors shoppers can pick on the product page. Leave empty if this item comes in one color.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextColor: ProductColorOption = {
+                      id: `c-${Date.now()}`,
+                      name: '',
+                      hex: '#16423C',
+                    };
+                    setEditingProduct({
+                      ...editingProduct,
+                      colors: [...(editingProduct.colors ?? []), nextColor],
+                    });
+                  }}
+                  className="shrink-0 text-xs font-medium text-[#16423C] hover:underline"
+                >
+                  + Add Color
+                </button>
+              </div>
+
+              {/* Quick preset swatches */}
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {PRESET_COLORS.map((preset) => {
+                  const existingColors = editingProduct.colors ?? [];
+                  const active = existingColors.some(
+                    (c) => c.name.trim().toLowerCase() === preset.name.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => {
+                        if (active) {
+                          setEditingProduct({
+                            ...editingProduct,
+                            colors: existingColors.filter(
+                              (c) => c.name.trim().toLowerCase() !== preset.name.toLowerCase()
+                            ),
+                          });
+                        } else {
+                          setEditingProduct({
+                            ...editingProduct,
+                            colors: [
+                              ...existingColors,
+                              {
+                                id: `c-${Date.now()}-${preset.name.toLowerCase().replace(/\s+/g, '-')}`,
+                                name: preset.name,
+                                hex: preset.hex,
+                              },
+                            ],
+                          });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? 'border-[#16423C] bg-[#EEF4F2] text-[#16423C]'
+                          : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400'
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 rounded-full border border-neutral-300"
+                        style={{ backgroundColor: preset.hex }}
+                      />
+                      {preset.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(editingProduct.colors ?? []).length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {(editingProduct.colors ?? []).map((color, idx) => (
+                    <div key={color.id} className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={color.hex || '#171717'}
+                        onChange={(e) => {
+                          const next = [...(editingProduct.colors ?? [])];
+                          next[idx] = { ...color, hex: e.target.value };
+                          setEditingProduct({ ...editingProduct, colors: next });
+                        }}
+                        aria-label={`Pick color swatch ${idx + 1}`}
+                        className="h-9 w-11 shrink-0 cursor-pointer rounded border border-neutral-300 bg-white p-0.5"
+                      />
+                      <input
+                        type="text"
+                        value={color.name}
+                        onChange={(e) => {
+                          const next = [...(editingProduct.colors ?? [])];
+                          next[idx] = { ...color, name: e.target.value };
+                          setEditingProduct({ ...editingProduct, colors: next });
+                        }}
+                        placeholder="Color name (e.g., Matte Black, Sage Green)"
+                        className="h-9 flex-1 rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900"
+                      />
+                      <span className="hidden w-16 font-mono text-[11px] text-neutral-500 sm:inline">
+                        {color.hex.toUpperCase()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            colors: (editingProduct.colors ?? []).filter((c) => c.id !== color.id),
+                          })
+                        }
+                        aria-label={`Remove color ${color.name || idx + 1}`}
+                        className="p-2 text-neutral-400 hover:text-red-600"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Variants Editor */}
             <div className="border-t border-neutral-200 pt-5">
-              <div className="flex items-center justify-between">
-                <h3 className="font-sans text-sm font-semibold text-neutral-950">
-                  Size / Variant Options
-                </h3>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-sans text-sm font-semibold text-neutral-950">
+                    Variety / Size / Option
+                  </h3>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Add sizes, packs, styles, or single-color variants with stock counts. Optional swatch dot per row.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     const nextVar: ProductVariant = {
                       id: `v-${Date.now()}`,
-                      label: 'New Size',
+                      label: 'New Option',
                       skuSuffix: `V${editingProduct.variants.length + 1}`,
                       stock: 5,
                     };
@@ -2211,14 +2464,45 @@ export function AdminPanel({
                       variants: [...editingProduct.variants, nextVar],
                     });
                   }}
-                  className="text-xs font-medium text-[#16423C] hover:underline"
+                  className="shrink-0 text-xs font-medium text-[#16423C] hover:underline"
                 >
-                  + Add Variant
+                  + Add Option
                 </button>
               </div>
               <div className="mt-3 space-y-2">
                 {editingProduct.variants.map((variant, idx) => (
                   <div key={variant.id} className="flex items-center gap-2">
+                    <div className="relative flex items-center shrink-0">
+                      <input
+                        type="color"
+                        value={variant.colorHex || '#16423C'}
+                        onChange={(e) => {
+                          const next = [...editingProduct.variants];
+                          next[idx] = { ...variant, colorHex: e.target.value };
+                          setEditingProduct({ ...editingProduct, variants: next });
+                        }}
+                        title="Optional color swatch for this option"
+                        aria-label={`Color swatch for option ${variant.label || idx + 1}`}
+                        className={`h-9 w-9 cursor-pointer rounded border bg-white p-0.5 ${
+                          variant.colorHex ? 'border-[#16423C]' : 'border-neutral-300 opacity-50'
+                        }`}
+                      />
+                      {variant.colorHex && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = [...editingProduct.variants];
+                            next[idx] = { ...variant, colorHex: undefined };
+                            setEditingProduct({ ...editingProduct, variants: next });
+                          }}
+                          title="Clear option swatch"
+                          aria-label="Clear option swatch"
+                          className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-700 text-white hover:bg-red-600"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={variant.label}
@@ -2227,7 +2511,8 @@ export function AdminPanel({
                         next[idx] = { ...variant, label: e.target.value };
                         setEditingProduct({ ...editingProduct, variants: next });
                       }}
-                      className="h-9 flex-1 rounded border border-neutral-300 px-2.5 text-xs"
+                      placeholder="Option / Size / Variety (e.g., M, L, Pack of 2)"
+                      className="h-9 flex-1 rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900"
                     />
                     <input
                       type="number"
@@ -2238,8 +2523,9 @@ export function AdminPanel({
                         next[idx] = { ...variant, stock: Number(e.target.value) || 0 };
                         setEditingProduct({ ...editingProduct, variants: next });
                       }}
-                      className="h-9 w-24 rounded border border-neutral-300 px-2.5 text-xs tabular-nums"
+                      className="h-9 w-20 rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900 tabular-nums sm:w-24"
                       aria-label="Stock"
+                      placeholder="Stock"
                     />
                     <button
                       type="button"
@@ -2249,6 +2535,7 @@ export function AdminPanel({
                           variants: editingProduct.variants.filter((v) => v.id !== variant.id),
                         })
                       }
+                      aria-label={`Remove option ${variant.label || idx + 1}`}
                       className="p-2 text-neutral-400 hover:text-red-600"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -2324,20 +2611,66 @@ export function AdminPanel({
             {(() => {
               const liveOrder = orders.find((o) => o.id === inspectingOrder.id) ?? inspectingOrder;
               return (
-                liveOrder.notificationStatus && (
-                  <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-neutral-600">
-                    <span className="inline-flex items-center gap-1">
-                      <Mail className="h-3.5 w-3.5" />
-                      {liveOrder.notificationStatus.emailSent ? 'Email sent' : 'Email not sent'}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <MessageCircle className="h-3.5 w-3.5" />
-                      {liveOrder.notificationStatus.whatsappSent
-                        ? 'WhatsApp sent'
-                        : 'WhatsApp not sent'}
-                    </span>
+                <>
+                  <div className="mt-4 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-3.5">
+                    <p className="text-xs font-semibold text-neutral-800">
+                      Courier &amp; Tracking
+                    </p>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <select
+                        value={courierDraftName}
+                        onChange={(e) => setCourierDraftName(e.target.value)}
+                        aria-label="Courier partner"
+                        className="h-9 rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900"
+                      >
+                        {['Steadfast', 'Pathao', 'RedX', 'Sundarban', 'Other'].map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={courierDraftCode}
+                        onChange={(e) => setCourierDraftCode(e.target.value)}
+                        placeholder="Consignment / tracking code"
+                        className="h-9 flex-1 rounded border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateOrderCourier(
+                            liveOrder.id,
+                            courierDraftName,
+                            courierDraftCode
+                          );
+                          setInspectingOrder({
+                            ...liveOrder,
+                            courierName: courierDraftName,
+                            trackingCode: courierDraftCode.trim() || undefined,
+                          });
+                        }}
+                        className="h-9 shrink-0 rounded bg-[#16423C] px-3.5 text-xs font-medium text-white hover:bg-[#0F2F2B]"
+                      >
+                        Save Tracking
+                      </button>
+                    </div>
                   </div>
-                )
+                  {liveOrder.notificationStatus && (
+                    <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-neutral-600">
+                      <span className="inline-flex items-center gap-1">
+                        <Mail className="h-3.5 w-3.5" />
+                        {liveOrder.notificationStatus.emailSent ? 'Email sent' : 'Email not sent'}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        {liveOrder.notificationStatus.whatsappSent
+                          ? 'WhatsApp sent'
+                          : 'WhatsApp not sent'}
+                      </span>
+                    </div>
+                  )}
+                </>
               );
             })()}
 
@@ -2434,7 +2767,10 @@ export function AdminPanel({
               <a
                 href={buildWhatsAppUrl(
                   inspectingOrder.phone,
-                  buildOrderCustomerMessage(inspectingOrder, settings.storeName)
+                  buildOrderCustomerMessage(
+                    orders.find((o) => o.id === inspectingOrder.id) ?? inspectingOrder,
+                    settings.storeName
+                  )
                 )}
                 target="_blank"
                 rel="noopener noreferrer"

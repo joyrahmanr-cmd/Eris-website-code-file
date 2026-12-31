@@ -35,6 +35,7 @@ export function Header({
       { label: 'Combo Offer', category: 'Combo Offer', action: () => onGoHome('Combo Offer') },
       { label: 'T-Shirts', category: 'T-Shirt', action: () => onGoHome('T-Shirt') },
       { label: 'Bags', category: 'Bags', action: () => onGoHome('Bags') },
+      { label: 'Jewelry', category: 'Jewelry', action: () => onGoHome('Jewelry') },
       { label: 'Lifestyle', category: 'Lifestyle Product', action: () => onGoHome('Lifestyle Product') },
       { label: 'Gadgets', category: 'Electronic Gadget', action: () => onGoHome('Electronic Gadget') },
       { label: 'Toys', category: 'Toy', action: () => onGoHome('Toy') },
@@ -91,7 +92,7 @@ export function Header({
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
-              className="flex h-10 w-10 items-center justify-center rounded-md text-neutral-700 hover:bg-neutral-100 md:hidden shrink-0"
+              className="flex h-10 w-10 items-center justify-center rounded-md text-neutral-700 hover:bg-neutral-100 lg:hidden shrink-0"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
@@ -107,7 +108,7 @@ export function Header({
               {settings.storeName}
             </button>
 
-            <nav aria-label="Primary" className="hidden md:flex items-center gap-4 lg:gap-6">
+            <nav aria-label="Primary" className="hidden lg:flex items-center gap-5">
               {navItems.map((item) => (
                 <button
                   key={item.label}
@@ -190,7 +191,7 @@ export function Header({
         )}
 
         {mobileMenuOpen && (
-          <div className="border-t border-neutral-200 bg-white px-4 py-3 md:hidden">
+          <div className="border-t border-neutral-200 bg-white px-4 py-3 lg:hidden">
             <nav className="flex flex-col divide-y divide-neutral-100">
               {navItems.map((item) => (
                 <button

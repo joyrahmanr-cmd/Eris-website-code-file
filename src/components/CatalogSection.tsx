@@ -19,6 +19,7 @@ const CATEGORIES: (ProductCategory | 'All')[] = [
   'Combo Offer',
   'T-Shirt',
   'Bags',
+  'Jewelry',
   'Lifestyle Product',
   'Electronic Gadget',
   'Toy',

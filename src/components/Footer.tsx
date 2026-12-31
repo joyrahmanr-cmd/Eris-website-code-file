@@ -1,29 +1,80 @@
-import { Mail, MapPin, MessageCircle } from 'lucide-react';
+import { Mail, MapPin, MessageCircle, PhoneCall } from 'lucide-react';
 import type { ProductCategory, StoreSettings } from '../types';
 import { buildWhatsAppUrl } from '../utils/store';
+
+import type { PolicyType } from './PolicyModal';
 
 interface FooterProps {
   settings: StoreSettings;
   onSelectCategory: (cat: ProductCategory | 'All') => void;
   onOpenTrackOrder: () => void;
+  onOpenPolicy: (policy: PolicyType) => void;
 }
+
+const SUPPORT_24_7_DISPLAY = '01772195637';
+const SUPPORT_24_7_TEL = '+8801772195637';
+
+const SOCIAL_LINKS = [
+  {
+    name: 'Facebook',
+    href: 'https://www.facebook.com/waytotheEris/',
+    bgClass: 'hover:bg-[#1877F2] hover:border-[#1877F2] hover:text-white',
+    icon: (
+      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M13.5 21v-8.1h2.7l.4-3.1h-3.1V7.8c0-.9.3-1.5 1.6-1.5h1.7V3.5c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.1H7.3v3.1h2.8V21h3.4z" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Instagram',
+    href: 'https://www.instagram.com/waytoeris/?hl=en',
+    bgClass: 'hover:bg-[#E4405F] hover:border-[#E4405F] hover:text-white',
+    icon: (
+      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="5" />
+        <circle cx="12" cy="12" r="4" />
+        <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+      </svg>
+    ),
+  },
+  {
+    name: 'TikTok',
+    href: 'https://www.tiktok.com/@erisbd.store?is_from_webapp=1&sender_device=pc',
+    bgClass: 'hover:bg-neutral-950 hover:border-neutral-950 hover:text-white',
+    icon: (
+      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M19.6 7.8a4.7 4.7 0 0 1-3.4-1.4 4.7 4.7 0 0 1-1.3-3.2V3h-3.1v12.4a2.6 2.6 0 1 1-2.6-2.6c.3 0 .6 0 .8.1V9.7a5.7 5.7 0 1 0 4.9 5.7V9.1a7.8 7.8 0 0 0 4.7 1.6V7.8z" />
+      </svg>
+    ),
+  },
+];
 
 export function Footer({
   settings,
   onSelectCategory,
   onOpenTrackOrder,
+  onOpenPolicy,
 }: FooterProps) {
   const displayPhone = settings.supportPhone || `+${settings.whatsappNumber}`;
 
   return (
     <footer className="border-t border-neutral-200 bg-white">
       <div className="mx-auto max-w-[1440px] px-4 py-10 sm:px-6 lg:px-10">
-        <div className="flex flex-col justify-between gap-8 md:flex-row md:items-center">
-          <div>
+        <div className="flex flex-col justify-between gap-8 lg:flex-row lg:items-start">
+          {/* Brand, Contact & Socials */}
+          <div className="space-y-4">
             <p className="font-display text-2xl font-semibold tracking-tight text-neutral-950">
               {settings.storeName}
             </p>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-neutral-600">
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-neutral-600">
+              <a
+                href={`tel:${SUPPORT_24_7_TEL}`}
+                className="inline-flex items-center gap-1.5 font-medium text-neutral-900 hover:text-[#16423C]"
+              >
+                <PhoneCall className="h-3.5 w-3.5 text-[#16423C]" />
+                <span className="tabular-nums">24/7 Support: {SUPPORT_24_7_DISPLAY}</span>
+              </a>
               <a
                 href={buildWhatsAppUrl(
                   settings.whatsappNumber,
@@ -50,9 +101,27 @@ export function Footer({
                 </span>
               )}
             </div>
+
+            {/* Social Media Links */}
+            <div className="flex items-center gap-2.5 pt-1">
+              {SOCIAL_LINKS.map((social) => (
+                <a
+                  key={social.name}
+                  href={social.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Follow ${settings.storeName} on ${social.name}`}
+                  title={social.name}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-700 transition-colors ${social.bgClass}`}
+                >
+                  {social.icon}
+                </a>
+              ))}
+            </div>
           </div>
 
-          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-neutral-600">
+          {/* Categories & Order Tracking */}
+          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-2.5 text-sm text-neutral-600 lg:max-w-xl lg:justify-end">
             {(
               [
                 'All',
@@ -60,6 +129,7 @@ export function Footer({
                 'Combo Offer',
                 'T-Shirt',
                 'Bags',
+                'Jewelry',
                 'Lifestyle Product',
                 'Electronic Gadget',
                 'Toy',
@@ -84,8 +154,57 @@ export function Footer({
           </nav>
         </div>
 
-        <div className="mt-8 border-t border-neutral-100 pt-5 text-xs text-neutral-400">
-          © {new Date().getFullYear()} {settings.storeName}
+        {/* Bottom Copyright + Payment Support Icons */}
+        <div className="mt-8 flex flex-col justify-between gap-4 border-t border-neutral-100 pt-5 sm:flex-row sm:items-center">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-neutral-500">
+            <p className="text-neutral-400">
+              © {new Date().getFullYear()} {settings.storeName}
+            </p>
+            <span aria-hidden="true" className="hidden text-neutral-300 sm:inline">·</span>
+            <button
+              type="button"
+              onClick={() => onOpenPolicy('privacy')}
+              className="hover:text-[#16423C]"
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPolicy('terms')}
+              className="hover:text-[#16423C]"
+            >
+              Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPolicy('returns')}
+              className="hover:text-[#16423C]"
+            >
+              Return Policy
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2" aria-label="Accepted payment methods">
+            <span className="text-[11px] font-medium text-neutral-400 mr-1">We accept</span>
+            {/* bKash badge */}
+            <span className="inline-flex h-7 items-center gap-1.5 rounded border border-[#E2136E]/25 bg-[#FFF0F6] px-2.5 text-[11px] font-semibold text-[#C2105E]">
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12.7 3 4 12.2l6.1 1.4L12.7 3zm1.2.4-2.3 9.7 7.1-1.9-4.8-7.8zm-2.4 10.7L4.7 13.3l3.1 6.2 3.7-5.4zm1.5-.3-2.6 5.9 6.6-2.4-4-3.5z" />
+              </svg>
+              bKash
+            </span>
+            {/* Nagad badge */}
+            <span className="inline-flex h-7 items-center gap-1.5 rounded border border-[#F6921E]/30 bg-[#FFF7ED] px-2.5 text-[11px] font-semibold text-[#C2410C]">
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 15.5a5.5 5.5 0 0 1-3.9-9.4L12 12l3.9-3.9A5.5 5.5 0 0 1 12 17.5z" />
+              </svg>
+              Nagad
+            </span>
+            {/* Cash on Delivery badge */}
+            <span className="inline-flex h-7 items-center rounded border border-[#16423C]/20 bg-[#EEF4F2] px-2.5 text-[11px] font-semibold text-[#16423C]">
+              Cash on Delivery
+            </span>
+          </div>
         </div>
       </div>
     </footer>

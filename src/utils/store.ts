@@ -107,16 +107,47 @@ export function buildWhatsAppUrl(whatsappNumber: string, message: string): strin
   return `https://wa.me/${sanitizeWhatsAppNumber(whatsappNumber)}?text=${encodeURIComponent(message)}`;
 }
 
+export function slugifyProductTitle(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60) || 'item'
+  );
+}
+
+export function buildProductPath(product: { id: string; title: string }): string {
+  const slug = slugifyProductTitle(product.title);
+  return `/product/${slug}--${encodeURIComponent(product.id)}`;
+}
+
+export function buildProductShareUrl(product: { id: string; title: string }): string {
+  const path = buildProductPath(product);
+  if (typeof window === 'undefined') return path;
+  return `${window.location.origin}${path}`;
+}
+
+export function extractProductIdFromPath(pathname: string): string | null {
+  const match = pathname.match(/^\/product\/([^/]+)\/?$/);
+  if (!match) return null;
+  const raw = decodeURIComponent(match[1]);
+  const splitIdx = raw.lastIndexOf('--');
+  return splitIdx >= 0 ? raw.slice(splitIdx + 2) : raw;
+}
+
 export function buildOrderCustomerMessage(order: Order, storeName: string): string {
   const lines = [
     `Hello ${order.customerName},`,
     `Thank you for ordering from ${storeName}!`,
     `Order ID: ${order.id}`,
     `Status: ${order.status}`,
+    order.courierName ? `Courier: ${order.courierName}` : null,
+    order.trackingCode ? `Tracking Code: ${order.trackingCode}` : null,
     `Total: ${formatBDT(order.total)} (${order.paymentMethod})`,
     `Delivery to: ${order.address}, ${order.district}`,
   ];
-  return lines.join('\n');
+  return lines.filter((l): l is string => l !== null).join('\n');
 }
 
 export function loadFromStorage<T>(key: string, fallback: T): T {
@@ -198,12 +229,27 @@ export function exportOrdersToCSV(orders: Order[]): void {
 }
 
 export function generateOrderId(existingOrders: Order[]): string {
-  const maxNum = existingOrders.reduce((max, o) => {
-    const match = o.id.match(/(\d+)$/);
-    const num = match ? parseInt(match[1], 10) : 1000;
-    return Math.max(max, num);
-  }, 1000);
-  return `ER-${maxNum + 1}`;
+  const existing = new Set(existingOrders.map((o) => o.id.toUpperCase()));
+  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const timePart = Math.floor(Date.now() / 1000)
+      .toString(36)
+      .slice(-3)
+      .toUpperCase();
+    let randPart = '';
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(3);
+      crypto.getRandomValues(bytes);
+      randPart = Array.from(bytes, (b) => chars[b % chars.length]).join('');
+    } else {
+      for (let i = 0; i < 3; i++) {
+        randPart += chars[Math.floor(Math.random() * chars.length)];
+      }
+    }
+    const candidate = `ER-${timePart}${randPart}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `ER-${Date.now().toString(36).toUpperCase().slice(-6)}`;
 }
 
 const VALID_CATEGORIES: ProductCategory[] = [
@@ -211,6 +257,7 @@ const VALID_CATEGORIES: ProductCategory[] = [
   'Combo Offer',
   'T-Shirt',
   'Bags',
+  'Jewelry',
   'Lifestyle Product',
   'Electronic Gadget',
   'Toy',
@@ -228,6 +275,15 @@ function normalizeCategory(raw: string): ProductCategory {
     return 'T-Shirt';
   }
   if (clean.includes('bag') || clean.includes('tote') || clean.includes('backpack')) return 'Bags';
+  if (
+    clean.includes('jewel') ||
+    clean.includes('ring') ||
+    clean.includes('necklace') ||
+    clean.includes('earring') ||
+    clean.includes('bracelet')
+  ) {
+    return 'Jewelry';
+  }
   if (clean.includes('electronic') || clean.includes('gadget') || clean.includes('tech') || clean.includes('audio')) {
     return 'Electronic Gadget';
   }
@@ -582,6 +638,21 @@ export function downloadProductCSVTemplate(targetCategory?: ProductCategory): vo
       'Combo Offer',
       'Pack of 2|Pack of 3',
       '/src/assets/images/eris_lifestyle_bottle_1798562240106.jpg',
+    ],
+    [
+      'ER-JWL-907',
+      'Minimal Gold-Plated Necklace',
+      'Everyday anti-tarnish stainless steel pendant',
+      'Jewelry',
+      '650',
+      '850',
+      '30',
+      'Sylhet 3100, Bangladesh',
+      '18K Gold-Plated Steel',
+      'Lightweight everyday necklace with secure clasp and gift-ready jewelry box.',
+      'New Arrival',
+      'Gold|Silver',
+      '',
     ],
   ];
 

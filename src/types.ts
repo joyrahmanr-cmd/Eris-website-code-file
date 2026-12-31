@@ -3,6 +3,7 @@ export type ProductCategory =
   | 'Combo Offer'
   | 'T-Shirt'
   | 'Bags'
+  | 'Jewelry'
   | 'Lifestyle Product'
   | 'Electronic Gadget'
   | 'Toy';
@@ -20,11 +21,18 @@ export interface ProductImage {
   isSpecCard?: boolean;
 }
 
+export interface ProductColorOption {
+  id: string;
+  name: string;
+  hex: string;
+}
+
 export interface ProductVariant {
   id: string;
   label: string;
   skuSuffix: string;
   stock: number;
+  colorHex?: string;
 }
 
 export interface ProductSpec {
@@ -59,6 +67,7 @@ export interface Product {
   highlights: string[];
   specs: ProductSpec[];
   variants: ProductVariant[];
+  colors?: ProductColorOption[];
   images: ProductImage[];
   featured: boolean;
   tag?: string;
@@ -110,6 +119,8 @@ export interface Order {
   deliveryFee: number;
   total: number;
   status: OrderStatus;
+  courierName?: string;
+  trackingCode?: string;
   createdAt: string;
   notificationStatus?: {
     emailSent: boolean;

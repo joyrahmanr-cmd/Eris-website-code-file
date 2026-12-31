@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Link2,
   Maximize2,
   MessageCircle,
   Minus,
@@ -18,6 +19,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import type { Product, Review, StoreSettings } from '../types';
 import {
+  buildProductShareUrl,
   buildWhatsAppProductMessage,
   buildWhatsAppUrl,
   formatBDT,
@@ -31,12 +33,13 @@ interface ProductDetailPageProps {
   settings: StoreSettings;
   onBack: () => void;
   onSelectProduct: (product: Product) => void;
-  onAddToCart: (product: Product, variantId: string, quantity: number) => void;
-  onBuyCOD: (product: Product, variantId: string, quantity: number) => void;
+  onAddToCart: (product: Product, variantId: string, quantity: number, selectedColor?: string) => void;
+  onBuyCOD: (product: Product, variantId: string, quantity: number, selectedColor?: string) => void;
   onLogWhatsAppOrder: (params: {
     product: Product;
     variantId: string;
     quantity: number;
+    selectedColor?: string;
   }) => string;
   onAddReview: (review: Omit<Review, 'id' | 'createdAt' | 'verified'>) => void;
 }
@@ -56,11 +59,13 @@ export function ProductDetailPage({
   const gallery = product.images.length > 0 ? product.images : [];
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedVariantId, setSelectedVariantId] = useState(product.variants[0]?.id ?? '');
+  const [selectedColor, setSelectedColor] = useState(product.colors?.[0]?.name ?? '');
   const [quantity, setQuantity] = useState(1);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [openAccordion, setOpenAccordion] = useState<'details' | 'specs' | 'care' | null>('details');
   const [waPreviewOpen, setWaPreviewOpen] = useState(false);
   const [waCopied, setWaCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const [lastWaRef, setLastWaRef] = useState<string | undefined>(undefined);
 
   // Review form state
@@ -73,6 +78,7 @@ export function ProductDetailPage({
   useEffect(() => {
     setActiveIndex(0);
     setSelectedVariantId(product.variants[0]?.id ?? '');
+    setSelectedColor(product.colors?.[0]?.name ?? '');
     setQuantity(1);
     setLightboxOpen(false);
     setWaPreviewOpen(false);
@@ -80,10 +86,30 @@ export function ProductDetailPage({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [product.id]);
 
+  useEffect(() => {
+    const colors = product.colors ?? [];
+    if (colors.length === 0) {
+      if (selectedColor) setSelectedColor('');
+      return;
+    }
+    if (!colors.some((c) => c.name === selectedColor)) {
+      setSelectedColor(colors[0].name);
+    }
+  }, [product.colors, selectedColor]);
+
   const selectedVariant = useMemo(
     () => product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0],
     [product.variants, selectedVariantId]
   );
+
+  const combinedVariantLabel = useMemo(() => {
+    const baseLabel = selectedVariant?.label?.trim() || '';
+    const colorLabel = selectedColor.trim();
+    if (colorLabel && baseLabel) {
+      return baseLabel.toLowerCase() === 'standard' ? colorLabel : `${colorLabel} / ${baseLabel}`;
+    }
+    return colorLabel || baseLabel || 'Standard';
+  }, [selectedColor, selectedVariant]);
 
   const maxStock = selectedVariant ? selectedVariant.stock : product.stock;
   const fullSku = selectedVariant ? `${product.sku}-${selectedVariant.skuSuffix}` : product.sku;
@@ -114,7 +140,7 @@ export function ProductDetailPage({
     storeName: settings.storeName,
     productTitle: product.title,
     sku: fullSku,
-    variantLabel: selectedVariant?.label ?? 'Standard',
+    variantLabel: combinedVariantLabel,
     quantity,
     unitPrice: product.price,
     orderId: lastWaRef,
@@ -130,6 +156,7 @@ export function ProductDetailPage({
       product,
       variantId: selectedVariant?.id ?? '',
       quantity,
+      selectedColor: selectedColor || undefined,
     });
     setLastWaRef(refId);
     setWaPreviewOpen(true);
@@ -176,10 +203,28 @@ export function ProductDetailPage({
             Back
           </button>
 
-          <div className="flex items-center gap-2 text-xs text-neutral-500">
-            <span>{product.category}</span>
-            <span aria-hidden="true">/</span>
-            <span className="font-mono text-neutral-700">{fullSku}</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-500">
+            <div className="flex items-center gap-2">
+              <span>{product.category}</span>
+              <span aria-hidden="true">/</span>
+              <span className="font-mono text-neutral-700">{fullSku}</span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(buildProductShareUrl(product));
+                  setLinkCopied(true);
+                  setTimeout(() => setLinkCopied(false), 2000);
+                } catch {
+                  // Ignore clipboard failures
+                }
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-700 transition-colors hover:border-[#16423C] hover:text-[#16423C]"
+            >
+              {linkCopied ? <Check className="h-3.5 w-3.5 text-[#15803D]" /> : <Link2 className="h-3.5 w-3.5" />}
+              {linkCopied ? 'Link Copied' : 'Copy Link'}
+            </button>
           </div>
         </div>
 
@@ -327,6 +372,41 @@ export function ProductDetailPage({
               </span>
             </div>
 
+            {/* Color Swatch Selector */}
+            {product.colors && product.colors.length > 0 && (
+              <div className="mt-6">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="font-medium text-neutral-900">Color</span>
+                  <span className="text-xs font-medium text-neutral-600">{selectedColor}</span>
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-2.5">
+                  {product.colors.map((color) => {
+                    const active = color.name === selectedColor;
+                    return (
+                      <button
+                        key={color.id}
+                        type="button"
+                        onClick={() => setSelectedColor(color.name)}
+                        aria-label={`Select color ${color.name}`}
+                        aria-pressed={active}
+                        title={color.name}
+                        className={`flex h-9 w-9 items-center justify-center rounded-full border-2 transition-all ${
+                          active
+                            ? 'border-[#16423C] ring-2 ring-[#16423C]/25'
+                            : 'border-neutral-200 hover:border-neutral-400'
+                        }`}
+                      >
+                        <span
+                          className="h-6 w-6 rounded-full border border-neutral-300/80"
+                          style={{ backgroundColor: color.hex }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Variant Selector */}
             {product.variants.length > 0 && (
               <div className="mt-6">
@@ -349,12 +429,20 @@ export function ProductDetailPage({
                           setSelectedVariantId(variant.id);
                           setQuantity((q) => Math.min(q, Math.max(1, variant.stock)));
                         }}
-                        className={`h-10 rounded-md border px-4 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                        className={`inline-flex h-10 items-center gap-2 rounded-md border px-4 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                           active
                             ? 'border-[#16423C] bg-[#16423C] text-white'
                             : 'border-neutral-300 bg-white text-neutral-800 hover:border-neutral-900'
                         }`}
                       >
+                        {variant.colorHex && (
+                          <span
+                            className={`h-3 w-3 shrink-0 rounded-full border ${
+                              active ? 'border-white/70' : 'border-neutral-300'
+                            }`}
+                            style={{ backgroundColor: variant.colorHex }}
+                          />
+                        )}
                         {variant.label}
                       </button>
                     );
@@ -400,7 +488,9 @@ export function ProductDetailPage({
               <button
                 type="button"
                 disabled={maxStock <= 0}
-                onClick={() => onBuyCOD(product, selectedVariant?.id ?? '', quantity)}
+                onClick={() =>
+                  onBuyCOD(product, selectedVariant?.id ?? '', quantity, selectedColor || undefined)
+                }
                 className="flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#16423C] px-6 text-sm font-semibold text-white transition-colors hover:bg-[#0F2F2B] disabled:opacity-50"
               >
                 <ShieldCheck className="h-4 w-4" />
@@ -411,7 +501,14 @@ export function ProductDetailPage({
                 <button
                   type="button"
                   disabled={maxStock <= 0}
-                  onClick={() => onAddToCart(product, selectedVariant?.id ?? '', quantity)}
+                  onClick={() =>
+                    onAddToCart(
+                      product,
+                      selectedVariant?.id ?? '',
+                      quantity,
+                      selectedColor || undefined
+                    )
+                  }
                   className="flex h-12 items-center justify-center rounded-md border border-neutral-900 bg-white px-5 text-sm font-semibold text-neutral-950 transition-colors hover:bg-neutral-100 disabled:opacity-50"
                 >
                   Add to Cart
@@ -764,7 +861,7 @@ export function ProductDetailPage({
       {/* Mobile Sticky Bottom Buy Bar (<= 15% viewport height) */}
       <div className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-between gap-3 border-t border-neutral-200 bg-white/95 px-4 py-3 backdrop-blur-sm lg:hidden">
         <div className="min-w-0">
-          <p className="truncate text-xs text-neutral-500">{selectedVariant?.label}</p>
+          <p className="truncate text-xs text-neutral-500">{combinedVariantLabel}</p>
           <p className="text-base font-semibold tabular-nums text-neutral-950">
             {formatBDT(product.price * quantity)}
           </p>
@@ -783,7 +880,9 @@ export function ProductDetailPage({
           <button
             type="button"
             disabled={maxStock <= 0}
-            onClick={() => onBuyCOD(product, selectedVariant?.id ?? '', quantity)}
+            onClick={() =>
+              onBuyCOD(product, selectedVariant?.id ?? '', quantity, selectedColor || undefined)
+            }
             className="h-11 rounded-md bg-[#16423C] px-4 text-sm font-semibold text-white whitespace-nowrap"
           >
             Buy COD

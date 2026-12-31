@@ -54,11 +54,15 @@ create table if not exists public.products (
   highlights jsonb not null default '[]'::jsonb,
   specs jsonb not null default '[]'::jsonb,
   variants jsonb not null default '[]'::jsonb,
+  color_options jsonb not null default '[]'::jsonb,
   images jsonb not null default '[]'::jsonb,
   featured boolean not null default false,
   tag text,
   created_at timestamptz not null default now()
 );
+
+alter table public.products
+  add column if not exists color_options jsonb not null default '[]'::jsonb;
 
 alter table public.products enable row level security;
 
@@ -108,8 +112,16 @@ create table if not exists public.orders (
   status text not null default 'Pending'
     check (status in ('Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled')),
   notification_status jsonb,
+  courier_name text,
+  tracking_code text,
   created_at timestamptz not null default now()
 );
+
+alter table public.orders
+  add column if not exists courier_name text;
+
+alter table public.orders
+  add column if not exists tracking_code text;
 
 alter table public.orders enable row level security;
 
@@ -157,6 +169,8 @@ returns table (
   discount numeric,
   delivery_fee numeric,
   total numeric,
+  courier_name text,
+  tracking_code text,
   created_at timestamptz,
   customer_first_name text
 )
@@ -177,6 +191,8 @@ as $$
     o.discount,
     o.delivery_fee,
     o.total,
+    o.courier_name,
+    o.tracking_code,
     o.created_at,
     split_part(trim(o.customer_name), ' ', 1) as customer_first_name
   from public.orders o

@@ -1,5 +1,5 @@
 import { CheckCircle2, Mail, MessageCircle, Printer, ShieldCheck, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BD_DIVISIONS, getDeliveryZone } from '../data/bdLocations';
 import type { CartItem, Coupon, Order, PaymentMethod, StoreSettings } from '../types';
 import {
@@ -72,10 +72,18 @@ export function CheckoutModal({
     [division]
   );
 
+  useEffect(() => {
+    if (open) {
+      setAppliedCoupon(initialCoupon);
+      setCouponError('');
+      setCouponCodeInput('');
+    }
+  }, [open, initialCoupon]);
+
   if (!open) return null;
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const activeCoupon = appliedCoupon ?? initialCoupon;
+  const activeCoupon = appliedCoupon;
   const discount = calculateCouponDiscount(subtotal, activeCoupon);
   const deliveryZone = getDeliveryZone(district);
   const deliveryFee = calculateDeliveryFee(subtotal, deliveryZone, settings);
@@ -148,6 +156,9 @@ export function CheckoutModal({
     setConfirmedOrder(null);
     setConfirmGmailSend(false);
     setSendingGmail(false);
+    setAppliedCoupon(initialCoupon);
+    setCouponError('');
+    setCouponCodeInput('');
     setError('');
     setTrxId('');
     setNote('');
@@ -155,35 +166,36 @@ export function CheckoutModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-[2px]">
-      <div className="relative my-8 w-full max-w-3xl rounded-xl bg-white shadow-2xl">
-        <button
-          type="button"
-          onClick={resetAndClose}
-          aria-label="Close checkout"
-          className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
-        >
-          <X className="h-5 w-5" />
-        </button>
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-[2px]">
+      <div className="flex min-h-full items-start justify-center p-3 sm:items-center sm:p-6">
+        <div className="relative my-2 w-full max-w-3xl rounded-xl bg-white shadow-2xl sm:my-6">
+          <button
+            type="button"
+            onClick={resetAndClose}
+            aria-label="Close checkout"
+            className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-md bg-white/90 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+          >
+            <X className="h-5 w-5" />
+          </button>
 
-        {confirmedOrder ? (
-          <div id="printable-invoice" className="p-6 sm:p-10">
-            <div className="flex flex-col items-center text-center">
-              <CheckCircle2 className="h-12 w-12 text-[#16423C]" />
-              <p className="mt-3 font-mono text-xs uppercase tracking-wider text-neutral-500">
-                Order #{confirmedOrder.id} Confirmed
-              </p>
-              <h2 className="mt-1 font-display text-3xl font-medium text-neutral-950">
-                Thank you, {confirmedOrder.customerName.split(' ')[0]}!
-              </h2>
-              <p className="mt-2 max-w-[46ch] text-sm text-neutral-600">
-                Your order is being prepared at our Dhaka studio. Our dispatch team will call{' '}
-                <span className="font-medium tabular-nums text-neutral-900">
-                  {confirmedOrder.phone}
-                </span>{' '}
-                to confirm delivery.
-              </p>
-            </div>
+          {confirmedOrder ? (
+            <div id="printable-invoice" className="p-6 sm:p-10">
+              <div className="flex flex-col items-center text-center">
+                <CheckCircle2 className="h-12 w-12 text-[#16423C]" />
+                <p className="mt-3 font-mono text-xs uppercase tracking-wider text-neutral-500">
+                  Order #{confirmedOrder.id} Confirmed
+                </p>
+                <h2 className="mt-1 font-display text-3xl font-medium text-neutral-950">
+                  Thank you, {confirmedOrder.customerName.split(' ')[0]}!
+                </h2>
+                <p className="mt-2 max-w-[46ch] text-sm text-neutral-600">
+                  Your order is being prepared by our Sylhet team. Our dispatch desk will call{' '}
+                  <span className="font-medium tabular-nums text-neutral-900">
+                    {confirmedOrder.phone}
+                  </span>{' '}
+                  to confirm delivery.
+                </p>
+              </div>
 
             <div className="mt-7 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-5 text-sm">
               <div className="grid grid-cols-1 gap-4 border-b border-neutral-200 pb-4 sm:grid-cols-2">
@@ -208,9 +220,9 @@ export function CheckoutModal({
               </div>
 
               <ul className="divide-y divide-neutral-200 py-3">
-                {confirmedOrder.items.map((item) => (
+                {confirmedOrder.items.map((item, idx) => (
                   <li
-                    key={`${item.productId}-${item.sku}`}
+                    key={`${item.productId}-${item.variantLabel}-${idx}`}
                     className="flex items-center justify-between gap-4 py-2"
                   >
                     <div>
@@ -384,40 +396,58 @@ export function CheckoutModal({
 
               <div className="mt-5 space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">
+                  <label
+                    htmlFor="checkout-name"
+                    className="block text-xs font-medium text-neutral-800"
+                  >
                     Full Name <span className="text-red-500">*</span>
                   </label>
                   <input
+                    id="checkout-name"
+                    name="name"
+                    autoComplete="name"
                     required
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="e.g., Tanvir Rahman"
-                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm"
+                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:h-10 sm:text-sm"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">
+                  <label
+                    htmlFor="checkout-phone"
+                    className="block text-xs font-medium text-neutral-800"
+                  >
                     Mobile Number (Bangladesh) <span className="text-red-500">*</span>
                   </label>
                   <input
+                    id="checkout-phone"
+                    name="tel"
+                    autoComplete="tel"
                     required
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="01711-245890"
-                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums"
+                    placeholder="01XXXXXXXXX"
+                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 tabular-nums placeholder:text-neutral-400 focus:border-[#16423C] sm:h-10 sm:text-sm"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-neutral-700">Division</label>
+                    <label
+                      htmlFor="checkout-division"
+                      className="block text-xs font-medium text-neutral-800"
+                    >
+                      Division
+                    </label>
                     <select
+                      id="checkout-division"
                       value={division}
                       onChange={(e) => handleDivisionChange(e.target.value)}
-                      className="mt-1 h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm"
+                      className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 focus:border-[#16423C] sm:h-10 sm:text-sm"
                     >
                       {BD_DIVISIONS.map((d) => (
                         <option key={d.name} value={d.name}>
@@ -427,11 +457,17 @@ export function CheckoutModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-neutral-700">District</label>
+                    <label
+                      htmlFor="checkout-district"
+                      className="block text-xs font-medium text-neutral-800"
+                    >
+                      District
+                    </label>
                     <select
+                      id="checkout-district"
                       value={district}
                       onChange={(e) => setDistrict(e.target.value)}
-                      className="mt-1 h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm"
+                      className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 focus:border-[#16423C] sm:h-10 sm:text-sm"
                     >
                       {divisionObj.districts.map((dist) => (
                         <option key={dist} value={dist}>
@@ -443,24 +479,30 @@ export function CheckoutModal({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">
+                  <label
+                    htmlFor="checkout-address"
+                    className="block text-xs font-medium text-neutral-800"
+                  >
                     Full Delivery Address <span className="text-red-500">*</span>
                   </label>
                   <textarea
+                    id="checkout-address"
+                    name="street-address"
+                    autoComplete="street-address"
                     required
-                    rows={2}
+                    rows={3}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="House / Flat, Road, Area / Thana..."
-                    className="mt-1 w-full rounded-md border border-neutral-300 p-3 text-sm"
+                    className="mt-1.5 w-full resize-y rounded-md border border-neutral-300 bg-white p-3 text-base leading-relaxed text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:text-sm"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">
+                  <label className="block text-xs font-medium text-neutral-800">
                     Payment Method
                   </label>
-                  <div className="mt-2 grid grid-cols-3 gap-2">
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {(['Cash on Delivery', 'bKash', 'Nagad'] as const).map((method) => {
                       const active = paymentMethod === method;
                       return (
@@ -468,13 +510,27 @@ export function CheckoutModal({
                           key={method}
                           type="button"
                           onClick={() => setPaymentMethod(method)}
-                          className={`h-10 rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                          className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                             active
                               ? 'border-[#16423C] bg-[#16423C] text-white'
                               : 'border-neutral-300 bg-white text-neutral-800 hover:border-neutral-900'
                           }`}
                         >
-                          {method === 'Cash on Delivery' ? 'Cash on Delivery' : method}
+                          {method === 'bKash' && (
+                            <span
+                              className={`h-2.5 w-2.5 rounded-full ${
+                                active ? 'bg-[#ff66ab]' : 'bg-[#E2136E]'
+                              }`}
+                            />
+                          )}
+                          {method === 'Nagad' && (
+                            <span
+                              className={`h-2.5 w-2.5 rounded-full ${
+                                active ? 'bg-[#ffb25e]' : 'bg-[#F6921E]'
+                              }`}
+                            />
+                          )}
+                          <span>{method}</span>
                         </button>
                       );
                     })}
@@ -485,7 +541,9 @@ export function CheckoutModal({
                       <p>
                         Send Money <strong>{formatBDT(total)}</strong> to our {paymentMethod} Personal/Merchant number:{' '}
                         <span className="font-mono font-semibold text-neutral-950">
-                          {paymentMethod === 'bKash' ? settings.bkashNumber : settings.nagadNumber}
+                          {paymentMethod === 'bKash'
+                            ? settings.bkashNumber || 'Contact support'
+                            : settings.nagadNumber || 'Contact support'}
                         </span>
                       </p>
                       <input
@@ -494,22 +552,26 @@ export function CheckoutModal({
                         value={trxId}
                         onChange={(e) => setTrxId(e.target.value)}
                         placeholder={`Enter ${paymentMethod} Transaction ID (TrxID)`}
-                        className="mt-2 h-9 w-full rounded border border-neutral-300 bg-white px-3 font-mono text-xs"
+                        className="mt-2 h-10 w-full rounded border border-neutral-300 bg-white px-3 font-mono text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:h-9 sm:text-xs"
                       />
                     </div>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">
+                  <label
+                    htmlFor="checkout-note"
+                    className="block text-xs font-medium text-neutral-800"
+                  >
                     Delivery Note (optional)
                   </label>
                   <input
+                    id="checkout-note"
                     type="text"
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder="e.g., Call before delivery, gift wrap requested"
-                    className="mt-1 h-10 w-full rounded-md border border-neutral-300 px-3 text-sm"
+                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:h-10 sm:text-sm"
                   />
                 </div>
 
@@ -530,12 +592,18 @@ export function CheckoutModal({
                       key={`${item.productId}-${item.variantId}`}
                       className="flex items-center gap-3 py-3"
                     >
-                      <img
-                        src={item.image}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="h-14 w-14 shrink-0 rounded border border-neutral-200 object-cover bg-white"
-                      />
+                      {item.image ? (
+                        <img
+                          src={item.image}
+                          alt={item.title}
+                          referrerPolicy="no-referrer"
+                          className="h-14 w-14 shrink-0 rounded border border-neutral-200 object-cover bg-white"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded border border-neutral-200 bg-neutral-100 text-[10px] font-medium text-neutral-500">
+                          No img
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-neutral-900">{item.title}</p>
                         <p className="text-xs text-neutral-500">
@@ -610,6 +678,7 @@ export function CheckoutModal({
             </div>
           </form>
         )}
+        </div>
       </div>
     </div>
   );

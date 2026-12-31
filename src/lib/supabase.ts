@@ -8,6 +8,7 @@ import type {
   PaymentMethod,
   Product,
   ProductCategory,
+  ProductColorOption,
   ProductImage,
   ProductSpec,
   ProductVariant,
@@ -77,6 +78,7 @@ type ProductRow = {
   highlights: string[] | null;
   specs: ProductSpec[] | null;
   variants: ProductVariant[] | null;
+  color_options?: ProductColorOption[] | null;
   images: ProductImage[] | null;
   featured: boolean;
   tag: string | null;
@@ -102,6 +104,8 @@ type OrderRow = {
   total: number | string;
   status: string;
   notification_status: { emailSent: boolean; whatsappSent: boolean } | null;
+  courier_name?: string | null;
+  tracking_code?: string | null;
   created_at: string;
 };
 
@@ -168,6 +172,7 @@ function rowToProduct(row: ProductRow): Product {
     highlights: Array.isArray(row.highlights) ? row.highlights : [],
     specs: Array.isArray(row.specs) ? row.specs : [],
     variants: Array.isArray(row.variants) ? row.variants : [],
+    colors: Array.isArray(row.color_options) ? row.color_options : [],
     images: Array.isArray(row.images)
       ? row.images.filter((img) => img.isSpecCard || isSafeImageUrl(img.url))
       : [],
@@ -196,6 +201,7 @@ function productToRow(product: Product): ProductRow {
     highlights: product.highlights ?? [],
     specs: product.specs ?? [],
     variants: product.variants ?? [],
+    color_options: product.colors ?? [],
     images: (product.images ?? []).filter(
       (img) => img.isSpecCard || !img.url.trim() || isSafeImageUrl(img.url)
     ),
@@ -226,6 +232,8 @@ function rowToOrder(row: OrderRow): Order {
     total: Number(row.total) || 0,
     status: row.status as OrderStatus,
     notificationStatus: row.notification_status ?? undefined,
+    courierName: row.courier_name ?? undefined,
+    trackingCode: row.tracking_code ?? undefined,
     createdAt: row.created_at,
   };
 }
@@ -250,6 +258,8 @@ function orderToRow(order: Order): OrderRow {
     total: Number(order.total) || 0,
     status: order.status,
     notification_status: order.notificationStatus ?? null,
+    courier_name: order.courierName ?? null,
+    tracking_code: order.trackingCode ?? null,
     created_at: order.createdAt || new Date().toISOString(),
   };
 }
@@ -313,11 +323,20 @@ function mergeSettingsRow(
     supportPhone: row.support_phone || fallback.supportPhone,
     supportEmail: row.support_email || fallback.supportEmail,
     showroomAddress: row.showroom_address || fallback.showroomAddress,
-    dhakaDeliveryFee: Number(row.dhaka_delivery_fee) || fallback.dhakaDeliveryFee,
+    dhakaDeliveryFee:
+      row.dhaka_delivery_fee != null && Number.isFinite(Number(row.dhaka_delivery_fee))
+        ? Number(row.dhaka_delivery_fee)
+        : fallback.dhakaDeliveryFee,
     outsideDhakaDeliveryFee:
-      Number(row.outside_dhaka_delivery_fee) || fallback.outsideDhakaDeliveryFee,
+      row.outside_dhaka_delivery_fee != null &&
+      Number.isFinite(Number(row.outside_dhaka_delivery_fee))
+        ? Number(row.outside_dhaka_delivery_fee)
+        : fallback.outsideDhakaDeliveryFee,
     freeDeliveryThreshold:
-      Number(row.free_delivery_threshold) || fallback.freeDeliveryThreshold,
+      row.free_delivery_threshold != null &&
+      Number.isFinite(Number(row.free_delivery_threshold))
+        ? Number(row.free_delivery_threshold)
+        : fallback.freeDeliveryThreshold,
     bkashNumber: row.bkash_number ?? fallback.bkashNumber,
     nagadNumber: row.nagad_number ?? fallback.nagadNumber,
     hiddenCategories: Array.isArray(row.hidden_categories)
@@ -449,7 +468,20 @@ export async function upsertProductInSupabase(
   product: Product
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Supabase not configured' };
-  const { error } = await supabase.from('products').upsert(productToRow(product));
+  const row = productToRow(product);
+  const { error } = await supabase.from('products').upsert(row);
+  if (error && /color_options/i.test(error.message)) {
+    const { color_options: _omit, ...fallbackRow } = row;
+    void _omit;
+    const retry = await supabase.from('products').upsert(fallbackRow);
+    return retry.error
+      ? { ok: false, error: retry.error.message }
+      : {
+          ok: true,
+          error:
+            'Run the color_options ALTER TABLE SQL once in Supabase so color options save permanently.',
+        };
+  }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
@@ -458,9 +490,22 @@ export async function bulkUpsertProductsInSupabase(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Supabase not configured' };
   if (products.length === 0) return { ok: true };
-  const { error } = await supabase
-    .from('products')
-    .upsert(products.map(productToRow));
+  const rows = products.map(productToRow);
+  const { error } = await supabase.from('products').upsert(rows);
+  if (error && /color_options/i.test(error.message)) {
+    const fallbackRows = rows.map(({ color_options: _omit, ...rest }) => {
+      void _omit;
+      return rest;
+    });
+    const retry = await supabase.from('products').upsert(fallbackRows);
+    return retry.error
+      ? { ok: false, error: retry.error.message }
+      : {
+          ok: true,
+          error:
+            'Run the color_options ALTER TABLE SQL once in Supabase so color options save permanently.',
+        };
+  }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
@@ -476,7 +521,15 @@ export async function insertOrderInSupabase(
   order: Order
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Supabase not configured' };
-  const { error } = await supabase.from('orders').insert(orderToRow({ ...order, status: 'Pending' }));
+  const row = orderToRow({ ...order, status: 'Pending' });
+  const { error } = await supabase.from('orders').insert(row);
+  if (error && /(courier_name|tracking_code)/i.test(error.message)) {
+    const { courier_name: _c, tracking_code: _t, ...fallbackRow } = row;
+    void _c;
+    void _t;
+    const retry = await supabase.from('orders').insert(fallbackRow);
+    return retry.error ? { ok: false, error: retry.error.message } : { ok: true };
+  }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
@@ -489,6 +542,29 @@ export async function updateOrderStatusInSupabase(
     .from('orders')
     .update({ status })
     .eq('id', orderId);
+  return error ? { ok: false, error: error.message } : { ok: true };
+}
+
+export async function updateOrderCourierInSupabase(
+  orderId: string,
+  courierName: string,
+  trackingCode: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase not configured' };
+  const { error } = await supabase
+    .from('orders')
+    .update({
+      courier_name: courierName.trim() || null,
+      tracking_code: trackingCode.trim() || null,
+    })
+    .eq('id', orderId);
+  if (error && /(courier_name|tracking_code)/i.test(error.message)) {
+    return {
+      ok: true,
+      error:
+        'Saved locally. Run the courier tracking ALTER TABLE SQL once in Supabase so tracking syncs to customers.',
+    };
+  }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
@@ -584,6 +660,8 @@ export interface TrackedOrderSummary {
   discount: number;
   deliveryFee: number;
   total: number;
+  courierName?: string;
+  trackingCode?: string;
   createdAt: string;
   customerFirstName: string;
 }
@@ -608,6 +686,8 @@ export async function trackOrderInSupabase(
     discount: Number(row.discount) || 0,
     deliveryFee: Number(row.delivery_fee) || 0,
     total: Number(row.total) || 0,
+    courierName: row.courier_name ? String(row.courier_name) : undefined,
+    trackingCode: row.tracking_code ? String(row.tracking_code) : undefined,
     createdAt: String(row.created_at || ''),
     customerFirstName: String(row.customer_first_name || 'Customer'),
   }));

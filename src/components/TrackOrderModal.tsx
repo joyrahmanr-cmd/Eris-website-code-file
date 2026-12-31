@@ -1,4 +1,4 @@
-import { Check, Package, Search, Truck, X } from 'lucide-react';
+import { Check, Copy, Package, Search, Truck, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Order, OrderItem, OrderStatus } from '../types';
 import { trackOrderInSupabase } from '../lib/supabase';
@@ -17,6 +17,8 @@ interface DisplayOrder {
   district: string;
   status: OrderStatus;
   total: number;
+  courierName?: string;
+  trackingCode?: string;
   items: OrderItem[];
 }
 
@@ -32,6 +34,7 @@ export function TrackOrderModal({
   const [hasSearched, setHasSearched] = useState(false);
   const [searching, setSearching] = useState(false);
   const [remoteMatches, setRemoteMatches] = useState<DisplayOrder[]>([]);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -49,6 +52,8 @@ export function TrackOrderModal({
           district: o.district,
           status: o.status,
           total: o.total,
+          courierName: o.courierName,
+          trackingCode: o.trackingCode,
           items: o.items,
         }))
     : [];
@@ -74,6 +79,8 @@ export function TrackOrderModal({
           district: r.district || r.deliveryZone,
           status: r.status,
           total: r.total,
+          courierName: r.courierName,
+          trackingCode: r.trackingCode,
           items: r.items,
         }))
       );
@@ -203,9 +210,56 @@ export function TrackOrderModal({
                     </div>
                   )}
 
+                  {(order.courierName || order.trackingCode) && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#16423C]/20 bg-[#EEF4F2] px-3 py-2 text-xs text-[#16423C]">
+                      <div className="flex items-center gap-2">
+                        <Truck className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {order.courierName ? <strong>{order.courierName}</strong> : 'Courier'}
+                          {order.trackingCode ? (
+                            <>
+                              {' · '}Tracking:{' '}
+                              <span className="font-mono font-semibold">{order.trackingCode}</span>
+                            </>
+                          ) : null}
+                        </span>
+                      </div>
+                      {order.trackingCode && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(order.trackingCode!);
+                              setCopiedCode(order.id);
+                              setTimeout(() => setCopiedCode(null), 2000);
+                            } catch {
+                              // Ignore clipboard errors
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-[11px] font-medium text-[#16423C] shadow-sm hover:bg-neutral-50"
+                        >
+                          {copiedCode === order.id ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <ul className="mt-4 border-t border-neutral-200 pt-3 text-xs text-neutral-600 space-y-1">
-                    {order.items.map((item) => (
-                      <li key={`${item.productId}-${item.sku}`} className="flex justify-between">
+                    {order.items.map((item, idx) => (
+                      <li
+                        key={`${item.productId}-${item.variantLabel}-${idx}`}
+                        className="flex justify-between"
+                      >
                         <span>
                           {item.title} ({item.variantLabel}) × {item.quantity}
                         </span>

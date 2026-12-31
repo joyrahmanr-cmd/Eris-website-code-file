@@ -14,6 +14,7 @@ import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
 import { ProductDetailPage } from './components/ProductDetailPage';
+import { PolicyModal, type PolicyType } from './components/PolicyModal';
 import { TrackOrderModal } from './components/TrackOrderModal';
 import {
   INITIAL_COUPONS,
@@ -35,7 +36,9 @@ import type {
 } from './types';
 import { getDeliveryZone } from './data/bdLocations';
 import {
+  buildProductPath,
   calculateDeliveryFee,
+  extractProductIdFromPath,
   formatBDT,
   generateOrderId,
   loadFromStorage,
@@ -60,12 +63,23 @@ import {
   saveSettingsInSupabase,
   signInAdminWithSupabase,
   signOutAdminFromSupabase,
+  updateOrderCourierInSupabase,
   updateOrderStatusInSupabase,
   uploadImageToSupabase,
   upsertCouponInSupabase,
   upsertProductInSupabase,
   type SupabaseStatus,
 } from './lib/supabase';
+import {
+  initMetaPixel,
+  trackMetaAddToCart,
+  trackMetaContact,
+  trackMetaInitiateCheckout,
+  trackMetaPageView,
+  trackMetaPurchase,
+  trackMetaSearch,
+  trackMetaViewContent,
+} from './lib/metaPixel';
 
 const STORAGE_KEYS = {
   products: 'eris_products_v2',
@@ -131,7 +145,7 @@ export default function App() {
     if (!next.adminPin || next.adminPin === '1234') {
       next.adminPin = '000000';
     }
-    if (!next.dhakaDeliveryFee || next.dhakaDeliveryFee === 70) {
+    if (next.dhakaDeliveryFee == null || next.dhakaDeliveryFee === 70) {
       next.dhakaDeliveryFee = 60;
     }
     return next;
@@ -140,12 +154,16 @@ export default function App() {
     loadFromStorage(STORAGE_KEYS.cart, [])
   );
 
-  // Navigation & filter state (supports direct /admin URL access)
+  // Navigation & filter state (supports direct /admin and /product/<slug> URL access)
   const [activeView, setActiveView] = useState<'home' | 'product' | 'admin'>(() => {
     const cleanPath = window.location.pathname.replace(/\/+$/, '');
-    return cleanPath === '/admin' || window.location.hash === '#/admin' ? 'admin' : 'home';
+    if (cleanPath === '/admin' || window.location.hash === '#/admin') return 'admin';
+    if (extractProductIdFromPath(window.location.pathname)) return 'product';
+    return 'home';
   });
-  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(() =>
+    extractProductIdFromPath(window.location.pathname)
+  );
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -156,6 +174,7 @@ export default function App() {
   const [checkoutItems, setCheckoutItems] = useState<CartItem[]>([]);
   const [checkoutIsCart, setCheckoutIsCart] = useState(true);
   const [trackOpen, setTrackOpen] = useState(false);
+  const [activePolicy, setActivePolicy] = useState<PolicyType | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // In-memory Gmail connection state (never stored in localStorage/sessionStorage)
@@ -203,16 +222,23 @@ export default function App() {
     );
   }, []);
 
-  // Keep /admin URL synced with browser navigation
+  // Keep /admin and /product/<slug> URLs synced with browser navigation
   useEffect(() => {
     const syncRoute = () => {
       const cleanPath = window.location.pathname.replace(/\/+$/, '');
       if (cleanPath === '/admin' || window.location.hash === '#/admin') {
         setActiveView('admin');
         setSelectedProductId(null);
-      } else {
-        setActiveView((curr) => (curr === 'admin' ? 'home' : curr));
+        return;
       }
+      const productId = extractProductIdFromPath(window.location.pathname);
+      if (productId) {
+        setSelectedProductId(productId);
+        setActiveView('product');
+        return;
+      }
+      setActiveView('home');
+      setSelectedProductId(null);
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -221,6 +247,28 @@ export default function App() {
       window.removeEventListener('hashchange', syncRoute);
     };
   }, []);
+
+  // Initialize Meta (Facebook) Pixel once on load
+  useEffect(() => {
+    initMetaPixel();
+  }, []);
+
+  // Track every customer page/view change (skipping /admin)
+  useEffect(() => {
+    if (activeView === 'admin') return;
+    trackMetaPageView();
+  }, [activeView, selectedProductId, selectedCategory]);
+
+  const resolvedProductForTracking =
+    activeView === 'product' && selectedProductId
+      ? products.find((p) => p.id === selectedProductId) ?? null
+      : null;
+
+  useEffect(() => {
+    if (resolvedProductForTracking) {
+      trackMetaViewContent(resolvedProductForTracking);
+    }
+  }, [resolvedProductForTracking?.id]);
 
   // Persist to localStorage
   useEffect(() => saveToStorage(STORAGE_KEYS.products, products), [products]);
@@ -377,6 +425,8 @@ export default function App() {
     })
       .then(async (res) => {
         if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
         const data = (await res.json()) as {
           email?: { sent?: boolean };
           whatsapp?: { sent?: boolean };
@@ -411,7 +461,7 @@ export default function App() {
   };
 
   const handleGoHome = (category?: ProductCategory | 'All') => {
-    if (window.location.pathname.replace(/\/+$/, '') === '/admin' || window.location.hash === '#/admin') {
+    if (window.location.pathname !== '/' || window.location.hash === '#/admin') {
       window.history.pushState({}, '', '/');
     }
     setActiveView('home');
@@ -425,14 +475,18 @@ export default function App() {
   };
 
   const handleSelectProduct = (product: Product) => {
-    if (window.location.pathname.replace(/\/+$/, '') === '/admin' || window.location.hash === '#/admin') {
-      window.history.pushState({}, '', '/');
+    const nextPath = buildProductPath(product);
+    if (window.location.pathname !== nextPath || window.location.hash === '#/admin') {
+      window.history.pushState({}, '', nextPath);
     }
     setSelectedProductId(product.id);
     setActiveView('product');
   };
 
   const handleSearchSubmit = () => {
+    if (searchQuery.trim()) {
+      trackMetaSearch(searchQuery);
+    }
     if (activeView !== 'home') {
       setActiveView('home');
       setSelectedProductId(null);
@@ -440,13 +494,30 @@ export default function App() {
     scrollToCatalog();
   };
 
-  const buildCartItem = (product: Product, variantId: string, quantity: number): CartItem => {
+  const buildCartItem = (
+    product: Product,
+    variantId: string,
+    quantity: number,
+    selectedColor?: string
+  ): CartItem => {
     const variant = product.variants.find((v) => v.id === variantId) ?? product.variants[0];
     const primaryImg = product.images.find((i) => !i.isSpecCard && i.url) ?? product.images[0];
+    const cleanColor = selectedColor?.trim() || '';
+    const baseVariantId = variant?.id ?? 'default';
+    const baseLabel = variant?.label?.trim() || '';
+    const colorSlug = cleanColor
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const combinedLabel = cleanColor
+      ? !baseLabel || baseLabel.toLowerCase() === 'standard'
+        ? cleanColor
+        : `${cleanColor} / ${baseLabel}`
+      : baseLabel || 'Standard';
     return {
       productId: product.id,
-      variantId: variant?.id ?? 'default',
-      variantLabel: variant?.label ?? 'Standard',
+      variantId: colorSlug ? `${baseVariantId}::${colorSlug}` : baseVariantId,
+      variantLabel: combinedLabel,
       title: product.title,
       sku: variant ? `${product.sku}-${variant.skuSuffix}` : product.sku,
       price: product.price,
@@ -456,8 +527,13 @@ export default function App() {
     };
   };
 
-  const handleAddToCart = (product: Product, variantId: string, quantity: number) => {
-    const nextItem = buildCartItem(product, variantId, quantity);
+  const handleAddToCart = (
+    product: Product,
+    variantId: string,
+    quantity: number,
+    selectedColor?: string
+  ) => {
+    const nextItem = buildCartItem(product, variantId, quantity, selectedColor);
     setCart((prev) => {
       const idx = prev.findIndex(
         (i) => i.productId === nextItem.productId && i.variantId === nextItem.variantId
@@ -473,6 +549,7 @@ export default function App() {
       return [...prev, nextItem];
     });
     setCartOpen(true);
+    trackMetaAddToCart(nextItem);
     showToast(`Added ${product.title} to your bag`);
   };
 
@@ -494,17 +571,26 @@ export default function App() {
     );
   };
 
-  const handleBuyCOD = (product: Product, variantId: string, quantity: number) => {
-    setCheckoutItems([buildCartItem(product, variantId, quantity)]);
+  const handleBuyCOD = (
+    product: Product,
+    variantId: string,
+    quantity: number,
+    selectedColor?: string
+  ) => {
+    const item = buildCartItem(product, variantId, quantity, selectedColor);
+    setCheckoutItems([item]);
     setCheckoutIsCart(false);
     setCheckoutOpen(true);
+    trackMetaInitiateCheckout([item], item.price * item.quantity);
   };
 
   const handleProceedCartCheckout = () => {
+    const subtotal = cart.reduce((s, i) => s + i.price * i.quantity, 0);
     setCartOpen(false);
     setCheckoutItems(cart);
     setCheckoutIsCart(true);
     setCheckoutOpen(true);
+    trackMetaInitiateCheckout(cart, subtotal);
   };
 
   const handlePlaceOrder = (payload: {
@@ -560,8 +646,10 @@ export default function App() {
         const matchedItems = payload.items.filter((i) => i.productId === prod.id);
         if (matchedItems.length === 0) return prod;
         const nextVariants = prod.variants.map((v) => {
-          const ordered = matchedItems.find((i) => i.variantId === v.id);
-          return ordered ? { ...v, stock: Math.max(0, v.stock - ordered.quantity) } : v;
+          const orderedQty = matchedItems
+            .filter((i) => i.variantId.split('::')[0] === v.id)
+            .reduce((s, i) => s + i.quantity, 0);
+          return orderedQty > 0 ? { ...v, stock: Math.max(0, v.stock - orderedQty) } : v;
         });
         const totalQty = matchedItems.reduce((s, i) => s + i.quantity, 0);
         return {
@@ -583,6 +671,7 @@ export default function App() {
       });
     }
     triggerOrderNotifications(newOrder);
+    trackMetaPurchase(newOrder);
     return newOrder;
   };
 
@@ -590,8 +679,14 @@ export default function App() {
     product: Product;
     variantId: string;
     quantity: number;
+    selectedColor?: string;
   }): string => {
-    const item = buildCartItem(params.product, params.variantId, params.quantity);
+    const item = buildCartItem(
+      params.product,
+      params.variantId,
+      params.quantity,
+      params.selectedColor
+    );
     const subtotal = item.price * item.quantity;
     const deliveryFee = calculateDeliveryFee(subtotal, 'Inside Dhaka', settings);
     const newId = generateOrderId(orders);
@@ -628,6 +723,7 @@ export default function App() {
       void insertOrderInSupabase(order);
     }
     triggerOrderNotifications(order);
+    trackMetaContact('WhatsApp', item.title, subtotal);
     return newId;
   };
 
@@ -667,6 +763,7 @@ export default function App() {
       void insertOrderInSupabase(order);
     }
     triggerOrderNotifications(order);
+    trackMetaContact('WhatsApp', 'Cart Order', subtotal);
     showToast(`WhatsApp order ${newId} logged`);
   };
 
@@ -691,7 +788,13 @@ export default function App() {
     });
     if (supabaseStatus === 'connected' && supabaseAdminEmail) {
       void upsertProductInSupabase(product).then((res) => {
-        showToast(res.ok ? `Saved ${product.title} to Supabase` : `Save failed: ${res.error}`);
+        if (!res.ok) {
+          showToast(`Save failed: ${res.error}`);
+        } else if (res.error) {
+          showToast(res.error);
+        } else {
+          showToast(`Saved ${product.title} to Supabase`);
+        }
       });
       return;
     }
@@ -714,11 +817,15 @@ export default function App() {
     });
     if (supabaseStatus === 'connected' && supabaseAdminEmail) {
       void bulkUpsertProductsInSupabase(normalizedIncoming).then((res) => {
-        showToast(
-          res.ok
-            ? `Imported ${normalizedIncoming.length} product${normalizedIncoming.length === 1 ? '' : 's'} to Supabase`
-            : `Import error: ${res.error}`
-        );
+        if (!res.ok) {
+          showToast(`Import error: ${res.error}`);
+        } else if (res.error) {
+          showToast(res.error);
+        } else {
+          showToast(
+            `Imported ${normalizedIncoming.length} product${normalizedIncoming.length === 1 ? '' : 's'} to Supabase`
+          );
+        }
       });
       return;
     }
@@ -752,6 +859,39 @@ export default function App() {
       return;
     }
     showToast(`${orderId} marked as ${status}`);
+  };
+
+  const handleUpdateOrderCourier = (
+    orderId: string,
+    courierName: string,
+    trackingCode: string
+  ) => {
+    const cleanCourier = courierName.trim();
+    const cleanCode = trackingCode.trim();
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              courierName: cleanCourier || undefined,
+              trackingCode: cleanCode || undefined,
+            }
+          : o
+      )
+    );
+    if (supabaseStatus === 'connected' && supabaseAdminEmail) {
+      void updateOrderCourierInSupabase(orderId, cleanCourier, cleanCode).then((res) => {
+        if (!res.ok) {
+          showToast(`Tracking update failed: ${res.error}`);
+        } else if (res.error) {
+          showToast(res.error);
+        } else {
+          showToast(`Saved tracking for ${orderId}`);
+        }
+      });
+      return;
+    }
+    showToast(`Saved tracking for ${orderId}`);
   };
 
   const handleResetDemoData = () => {
@@ -789,6 +929,7 @@ export default function App() {
             onBulkImportProducts={handleBulkImportProducts}
             onDeleteProduct={handleDeleteProduct}
             onUpdateOrderStatus={handleUpdateOrderStatus}
+            onUpdateOrderCourier={handleUpdateOrderCourier}
             onDeleteOrder={(id) => {
               setOrders((prev) => prev.filter((o) => o.id !== id));
               if (supabaseStatus === 'connected' && supabaseAdminEmail) {
@@ -868,7 +1009,9 @@ export default function App() {
         ) : activeView === 'product' && selectedProduct ? (
           <ProductDetailPage
             product={selectedProduct}
-            allProducts={products}
+            allProducts={products.filter(
+              (p) => !(settings.hiddenCategories ?? []).includes(p.category)
+            )}
             reviews={reviews}
             settings={settings}
             onBack={() => handleGoHome()}
@@ -905,6 +1048,7 @@ export default function App() {
           settings={settings}
           onSelectCategory={(cat) => handleGoHome(cat)}
           onOpenTrackOrder={() => setTrackOpen(true)}
+          onOpenPolicy={(policy) => setActivePolicy(policy)}
         />
       )}
 
@@ -943,6 +1087,13 @@ export default function App() {
         orders={orders}
         supabaseConnected={supabaseStatus === 'connected'}
         onClose={() => setTrackOpen(false)}
+      />
+
+      {/* Store Policy Modal (Privacy, Terms, Return Policy) */}
+      <PolicyModal
+        policy={activePolicy}
+        settings={settings}
+        onClose={() => setActivePolicy(null)}
       />
 
       {/* Subtle Toast Notification */}
