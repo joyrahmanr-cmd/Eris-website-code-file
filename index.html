@@ -21,6 +21,28 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <!-- Meta Conversions API (via Supabase Edge Function) -->
+<script>
+  (function () {
+    const CAPI_URL = "https://dpxhhuomwgrwmgvynjqg.supabase.co/functions/v1/smooth-task";
+    window.trackMetaCAPI = function (eventName, customData = {}, userData = {}) {
+      fetch(CAPI_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_name: eventName,
+          event_source_url: window.location.href,
+          event_id: (crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()),
+          custom_data: customData,
+          user_data: userData,
+        }),
+      }).catch(function (err) {
+        console.error("Meta CAPI error:", err);
+      });
+    };
+    window.trackMetaCAPI("PageView");
+  })();
+</script>
   </head>
   <body class="bg-white text-neutral-900 antialiased selection:bg-[#16423C] selection:text-white">
     <div id="root"></div>
