@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /api/orders/
+Disallow: /api/meta-capi
+
+Sitemap: https://erisbd.store/sitemap.xml

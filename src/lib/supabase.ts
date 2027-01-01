@@ -1,11 +1,14 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import type {
+  AboutContent,
+  AboutSection,
   Coupon,
   HeroSlide,
   Order,
   OrderItem,
   OrderStatus,
   PaymentMethod,
+  PaymentVerificationStatus,
   Product,
   ProductCategory,
   ProductColorOption,
@@ -70,6 +73,9 @@ type ProductRow = {
   price: number | string;
   compare_at_price: number | string | null;
   stock: number;
+  low_stock_threshold?: number | null;
+  allow_backorders?: boolean | null;
+  is_preorder?: boolean | null;
   origin: string;
   fabric: string;
   description: string;
@@ -82,6 +88,13 @@ type ProductRow = {
   images: ProductImage[] | null;
   featured: boolean;
   tag: string | null;
+  seo_title?: string | null;
+  seo_description?: string | null;
+  seo_slug?: string | null;
+  image_alt?: string | null;
+  canonical_url?: string | null;
+  is_indexable?: boolean | null;
+  updated_at?: string | null;
   created_at: string;
 };
 
@@ -103,6 +116,15 @@ type OrderRow = {
   delivery_fee: number | string;
   total: number | string;
   status: string;
+  is_preorder?: boolean | null;
+  advance_required?: number | string | null;
+  remaining_balance?: number | string | null;
+  payment_verification_status?: string | null;
+  payment_submitted_at?: string | null;
+  payment_verified_at?: string | null;
+  payment_admin_note?: string | null;
+  stock_deducted?: boolean | null;
+  stock_restored?: boolean | null;
   notification_status: { emailSent: boolean; whatsappSent: boolean } | null;
   courier_name?: string | null;
   tracking_code?: string | null;
@@ -151,6 +173,7 @@ type StoreSettingsRow = {
   bkash_number: string;
   nagad_number: string;
   hidden_categories?: ProductCategory[] | null;
+  seo_meta?: StoreSettings['seoMeta'] | null;
 };
 
 function rowToProduct(row: ProductRow): Product {
@@ -164,6 +187,10 @@ function rowToProduct(row: ProductRow): Product {
     compareAtPrice:
       row.compare_at_price != null ? Number(row.compare_at_price) : undefined,
     stock: Number(row.stock) || 0,
+    lowStockThreshold:
+      row.low_stock_threshold != null ? Number(row.low_stock_threshold) : 5,
+    allowBackorders: Boolean(row.allow_backorders),
+    isPreOrder: Boolean(row.is_preorder) || row.category === 'Pre-Order Products',
     origin: row.origin ?? '',
     fabric: row.fabric ?? '',
     description: row.description ?? '',
@@ -178,21 +205,32 @@ function rowToProduct(row: ProductRow): Product {
       : [],
     featured: Boolean(row.featured),
     tag: row.tag ?? undefined,
+    seoTitle: row.seo_title ?? undefined,
+    seoDescription: row.seo_description ?? undefined,
+    seoSlug: row.seo_slug ?? undefined,
+    imageAlt: row.image_alt ?? undefined,
+    canonicalUrl: row.canonical_url ?? undefined,
+    isIndexable: row.is_indexable === false ? false : true,
+    updatedAt: row.updated_at ?? row.created_at,
     createdAt: row.created_at,
   };
 }
 
 function productToRow(product: Product): ProductRow {
+  const isPreOrder = Boolean(product.isPreOrder) || product.category === 'Pre-Order Products';
   return {
     id: product.id,
     sku: product.sku,
     title: product.title,
     subtitle: product.subtitle,
-    category: product.category,
+    category: isPreOrder ? 'Pre-Order Products' : product.category,
     price: Number(product.price) || 0,
     compare_at_price:
       product.compareAtPrice != null ? Number(product.compareAtPrice) : null,
     stock: Math.max(0, Math.round(Number(product.stock) || 0)),
+    low_stock_threshold: Math.max(0, Math.round(Number(product.lowStockThreshold ?? 5))),
+    allow_backorders: Boolean(product.allowBackorders),
+    is_preorder: isPreOrder,
     origin: product.origin,
     fabric: product.fabric,
     description: product.description,
@@ -207,6 +245,13 @@ function productToRow(product: Product): ProductRow {
     ),
     featured: Boolean(product.featured),
     tag: product.tag ?? null,
+    seo_title: product.seoTitle?.trim() || null,
+    seo_description: product.seoDescription?.trim() || null,
+    seo_slug: product.seoSlug?.trim() || null,
+    image_alt: product.imageAlt?.trim() || null,
+    canonical_url: product.canonicalUrl?.trim() || null,
+    is_indexable: product.isIndexable === false ? false : true,
+    updated_at: product.updatedAt || new Date().toISOString(),
     created_at: product.createdAt || new Date().toISOString(),
   };
 }
@@ -231,6 +276,16 @@ function rowToOrder(row: OrderRow): Order {
     deliveryFee: Number(row.delivery_fee) || 0,
     total: Number(row.total) || 0,
     status: row.status as OrderStatus,
+    isPreOrder: Boolean(row.is_preorder),
+    advanceRequired: row.advance_required != null ? Number(row.advance_required) : 0,
+    remainingBalance: row.remaining_balance != null ? Number(row.remaining_balance) : 0,
+    paymentVerificationStatus:
+      (row.payment_verification_status as PaymentVerificationStatus) || 'not_required',
+    paymentSubmittedAt: row.payment_submitted_at ?? undefined,
+    paymentVerifiedAt: row.payment_verified_at ?? undefined,
+    paymentAdminNote: row.payment_admin_note ?? undefined,
+    stockDeducted: Boolean(row.stock_deducted),
+    stockRestored: Boolean(row.stock_restored),
     notificationStatus: row.notification_status ?? undefined,
     courierName: row.courier_name ?? undefined,
     trackingCode: row.tracking_code ?? undefined,
@@ -257,6 +312,15 @@ function orderToRow(order: Order): OrderRow {
     delivery_fee: Number(order.deliveryFee) || 0,
     total: Number(order.total) || 0,
     status: order.status,
+    is_preorder: Boolean(order.isPreOrder),
+    advance_required: Math.max(0, Number(order.advanceRequired) || 0),
+    remaining_balance: Math.max(0, Number(order.remainingBalance) || 0),
+    payment_verification_status: order.paymentVerificationStatus ?? 'not_required',
+    payment_submitted_at: order.paymentSubmittedAt ?? null,
+    payment_verified_at: order.paymentVerifiedAt ?? null,
+    payment_admin_note: order.paymentAdminNote ?? null,
+    stock_deducted: Boolean(order.stockDeducted),
+    stock_restored: Boolean(order.stockRestored),
     notification_status: order.notificationStatus ?? null,
     courier_name: order.courierName ?? null,
     tracking_code: order.trackingCode ?? null,
@@ -342,6 +406,7 @@ function mergeSettingsRow(
     hiddenCategories: Array.isArray(row.hidden_categories)
       ? row.hidden_categories
       : fallback.hiddenCategories ?? [],
+    seoMeta: row.seo_meta && typeof row.seo_meta === 'object' ? row.seo_meta : fallback.seoMeta,
   };
 }
 
@@ -464,14 +529,39 @@ export async function fetchAdminOrdersAndCoupons(): Promise<{
   };
 }
 
+function stripSeoProductCols(row: ProductRow) {
+  const {
+    seo_title: _1,
+    seo_description: _2,
+    seo_slug: _3,
+    image_alt: _4,
+    canonical_url: _5,
+    is_indexable: _6,
+    updated_at: _7,
+    ...rest
+  } = row;
+  void _1; void _2; void _3; void _4; void _5; void _6; void _7;
+  return rest;
+}
+
 export async function upsertProductInSupabase(
   product: Product
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Supabase not configured' };
   const row = productToRow(product);
   const { error } = await supabase.from('products').upsert(row);
+  if (error && /(seo_title|seo_description|seo_slug|image_alt|canonical_url|is_indexable|updated_at)/i.test(error.message)) {
+    const retry = await supabase.from('products').upsert(stripSeoProductCols(row));
+    return retry.error
+      ? { ok: false, error: retry.error.message }
+      : {
+          ok: true,
+          error:
+            'Saved product. Run supabase/migrations/002_seo_engine.sql in Supabase to persist SEO fields permanently.',
+        };
+  }
   if (error && /color_options/i.test(error.message)) {
-    const { color_options: _omit, ...fallbackRow } = row;
+    const { color_options: _omit, ...fallbackRow } = stripSeoProductCols(row);
     void _omit;
     const retry = await supabase.from('products').upsert(fallbackRow);
     return retry.error
@@ -492,8 +582,19 @@ export async function bulkUpsertProductsInSupabase(
   if (products.length === 0) return { ok: true };
   const rows = products.map(productToRow);
   const { error } = await supabase.from('products').upsert(rows);
+  if (error && /(seo_title|seo_description|seo_slug|image_alt|canonical_url|is_indexable|updated_at)/i.test(error.message)) {
+    const retry = await supabase.from('products').upsert(rows.map(stripSeoProductCols));
+    return retry.error
+      ? { ok: false, error: retry.error.message }
+      : {
+          ok: true,
+          error:
+            'Imported products. Run supabase/migrations/002_seo_engine.sql in Supabase to persist SEO fields.',
+        };
+  }
   if (error && /color_options/i.test(error.message)) {
-    const fallbackRows = rows.map(({ color_options: _omit, ...rest }) => {
+    const fallbackRows = rows.map((r) => {
+      const { color_options: _omit, ...rest } = stripSeoProductCols(r);
       void _omit;
       return rest;
     });
@@ -519,30 +620,187 @@ export async function deleteProductInSupabase(
 
 export async function insertOrderInSupabase(
   order: Order
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; stockDeducted?: boolean }> {
   if (!supabase) return { ok: false, error: 'Supabase not configured' };
-  const row = orderToRow({ ...order, status: 'Pending' });
+  const safeStatus: OrderStatus =
+    order.isPreOrder &&
+    (order.status === 'Pre-Order Pending Payment' || order.status === 'Pre-Order Payment Submitted')
+      ? order.status
+      : 'Pending';
+  const row = orderToRow({ ...order, status: safeStatus });
+
+  // Try atomic server-side order + stock deduction RPC first
+  const rpcRes = await supabase.rpc('place_order_atomic', { p_order: row });
+  if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+    const result = rpcRes.data as { ok?: boolean; error?: string; stock_deducted?: boolean };
+    if (result.ok) {
+      return { ok: true, stockDeducted: Boolean(result.stock_deducted) };
+    }
+    return { ok: false, error: result.error || 'Could not place order.' };
+  }
+
+  // Fallback for databases where migration 001 has not been run yet
+  const {
+    is_preorder: _ip,
+    advance_required: _ar,
+    remaining_balance: _rb,
+    payment_verification_status: _pvs,
+    payment_submitted_at: _psa,
+    payment_verified_at: _pva,
+    payment_admin_note: _pan,
+    stock_deducted: _sd,
+    stock_restored: _sr,
+    ...legacyRow
+  } = row;
+  void _ip; void _ar; void _rb; void _pvs; void _psa; void _pva; void _pan; void _sd; void _sr;
+
   const { error } = await supabase.from('orders').insert(row);
-  if (error && /(courier_name|tracking_code)/i.test(error.message)) {
-    const { courier_name: _c, tracking_code: _t, ...fallbackRow } = row;
-    void _c;
-    void _t;
-    const retry = await supabase.from('orders').insert(fallbackRow);
+  if (error) {
+    const retry = await supabase.from('orders').insert({
+      ...legacyRow,
+      status: 'Pending',
+    });
+    if (retry.error && /(courier_name|tracking_code)/i.test(retry.error.message)) {
+      const { courier_name: _c, tracking_code: _t, ...minimalRow } = legacyRow;
+      void _c; void _t;
+      const retry2 = await supabase.from('orders').insert({ ...minimalRow, status: 'Pending' });
+      return retry2.error ? { ok: false, error: retry2.error.message } : { ok: true };
+    }
     return retry.error ? { ok: false, error: retry.error.message } : { ok: true };
   }
-  return error ? { ok: false, error: error.message } : { ok: true };
+  return { ok: true };
 }
 
 export async function updateOrderStatusInSupabase(
   orderId: string,
   status: OrderStatus
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; stockRestored?: boolean }> {
   if (!supabase) return { ok: false, error: 'Supabase not configured' };
+  const rpcRes = await supabase.rpc('admin_update_order_status', {
+    p_order_id: orderId,
+    p_status: status,
+  });
+  if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+    const result = rpcRes.data as { ok?: boolean; error?: string; stock_restored?: boolean };
+    return result.ok
+      ? { ok: true, stockRestored: Boolean(result.stock_restored) }
+      : { ok: false, error: result.error || 'Could not update status.' };
+  }
   const { error } = await supabase
     .from('orders')
     .update({ status })
     .eq('id', orderId);
   return error ? { ok: false, error: error.message } : { ok: true };
+}
+
+export async function submitBkashTrxIdInSupabase(
+  orderId: string,
+  phone: string,
+  trxId: string
+): Promise<{
+  ok: boolean;
+  error?: string;
+  trxId?: string;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  paymentSubmittedAt?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  const { data, error } = await supabase.rpc('submit_bkash_trx_id', {
+    p_order_id: orderId.trim(),
+    p_phone: phone.trim(),
+    p_trx_id: trxId.trim(),
+  });
+  if (error) {
+    return {
+      ok: false,
+      error: 'Run migration 001_feature_update.sql in Supabase to enable online TrxID submission.',
+    };
+  }
+  const res = (data || {}) as {
+    ok?: boolean;
+    error?: string;
+    trx_id?: string;
+    payment_verification_status?: PaymentVerificationStatus;
+    payment_submitted_at?: string;
+  };
+  return res.ok
+    ? {
+        ok: true,
+        trxId: res.trx_id,
+        paymentVerificationStatus: res.payment_verification_status,
+        paymentSubmittedAt: res.payment_submitted_at,
+      }
+    : { ok: false, error: res.error || 'Submission failed.' };
+}
+
+export async function adminVerifyOrderPaymentInSupabase(
+  orderId: string,
+  action: 'verify' | 'reject' | 'info_requested',
+  note?: string
+): Promise<{
+  ok: boolean;
+  error?: string;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  status?: OrderStatus;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  const { data, error } = await supabase.rpc('admin_verify_order_payment', {
+    p_order_id: orderId,
+    p_action: action,
+    p_note: note?.trim() || null,
+  });
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+  const res = (data || {}) as {
+    ok?: boolean;
+    error?: string;
+    payment_verification_status?: PaymentVerificationStatus;
+    status?: OrderStatus;
+  };
+  return res.ok
+    ? {
+        ok: true,
+        paymentVerificationStatus: res.payment_verification_status,
+        status: res.status,
+      }
+    : { ok: false, error: res.error || 'Verification failed.' };
+}
+
+export async function getOrderReceiptInSupabase(
+  orderId: string,
+  phone: string
+): Promise<{
+  ok: boolean;
+  error?: string;
+  trxId?: string;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  paymentSubmittedAt?: string;
+  paymentAdminNote?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  const { data, error } = await supabase.rpc('get_order_receipt', {
+    p_order_id: orderId.trim(),
+    p_phone: phone.trim(),
+  });
+  if (error) return { ok: false, error: error.message };
+  const res = (data || {}) as {
+    ok?: boolean;
+    error?: string;
+    trx_id?: string | null;
+    payment_verification_status?: PaymentVerificationStatus;
+    payment_submitted_at?: string | null;
+    payment_admin_note?: string | null;
+  };
+  return res.ok
+    ? {
+        ok: true,
+        trxId: res.trx_id ?? undefined,
+        paymentVerificationStatus: res.payment_verification_status,
+        paymentSubmittedAt: res.payment_submitted_at ?? undefined,
+        paymentAdminNote: res.payment_admin_note ?? undefined,
+      }
+    : { ok: false, error: res.error || 'Unable to verify order.' };
 }
 
 export async function updateOrderCourierInSupabase(
@@ -635,10 +893,24 @@ export async function saveSettingsInSupabase(
     nagad_number: settings.nagadNumber,
     updated_at: new Date().toISOString(),
   };
-  const { error } = await supabase.from('store_settings').upsert({
+  const withHidden = {
     ...basePayload,
     hidden_categories: settings.hiddenCategories ?? [],
+  };
+  const { error } = await supabase.from('store_settings').upsert({
+    ...withHidden,
+    seo_meta: settings.seoMeta ?? {},
   });
+  if (error && /seo_meta/i.test(error.message)) {
+    const retry = await supabase.from('store_settings').upsert(withHidden);
+    return retry.error
+      ? { ok: false, error: retry.error.message }
+      : {
+          ok: true,
+          error:
+            'Settings saved. Run supabase/migrations/002_seo_engine.sql in Supabase to persist SEO settings across devices.',
+        };
+  }
   if (error && /hidden_categories/i.test(error.message)) {
     const retry = await supabase.from('store_settings').upsert(basePayload);
     return retry.error
@@ -662,6 +934,13 @@ export interface TrackedOrderSummary {
   total: number;
   courierName?: string;
   trackingCode?: string;
+  isPreOrder?: boolean;
+  advanceRequired?: number;
+  remainingBalance?: number;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  paymentSubmittedAt?: string;
+  paymentAdminNote?: string;
+  trxIdMasked?: string;
   createdAt: string;
   customerFirstName: string;
 }
@@ -688,9 +967,62 @@ export async function trackOrderInSupabase(
     total: Number(row.total) || 0,
     courierName: row.courier_name ? String(row.courier_name) : undefined,
     trackingCode: row.tracking_code ? String(row.tracking_code) : undefined,
+    isPreOrder: Boolean(row.is_preorder),
+    advanceRequired: row.advance_required != null ? Number(row.advance_required) : 0,
+    remainingBalance: row.remaining_balance != null ? Number(row.remaining_balance) : 0,
+    paymentVerificationStatus:
+      (row.payment_verification_status as PaymentVerificationStatus) || 'not_required',
+    paymentSubmittedAt: row.payment_submitted_at ? String(row.payment_submitted_at) : undefined,
+    paymentAdminNote: row.payment_admin_note ? String(row.payment_admin_note) : undefined,
+    trxIdMasked: row.trx_id_masked ? String(row.trx_id_masked) : undefined,
     createdAt: String(row.created_at || ''),
     customerFirstName: String(row.customer_first_name || 'Customer'),
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic About Us CMS (Supabase table: about_content)
+// ---------------------------------------------------------------------------
+
+export async function fetchAboutContentFromSupabase(): Promise<AboutContent | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('about_content')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    published: Boolean(data.published),
+    headline: String(data.headline || ''),
+    subheadline: String(data.subheadline || ''),
+    sections: Array.isArray(data.sections)
+      ? (data.sections as AboutSection[]).map((s) => ({
+          ...s,
+          imageUrl: s.imageUrl && isSafeImageUrl(s.imageUrl) ? s.imageUrl : undefined,
+        }))
+      : [],
+    updatedAt: data.updated_at ? String(data.updated_at) : undefined,
+  };
+}
+
+export async function saveAboutContentInSupabase(
+  content: AboutContent
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  const safeSections = (content.sections ?? []).map((s) => ({
+    ...s,
+    imageUrl: s.imageUrl && isSafeImageUrl(s.imageUrl) ? s.imageUrl : undefined,
+  }));
+  const { error } = await supabase.from('about_content').upsert({
+    id: 1,
+    published: Boolean(content.published),
+    headline: content.headline.trim(),
+    subheadline: content.subheadline.trim(),
+    sections: safeSections,
+    updated_at: new Date().toISOString(),
+  });
+  return error ? { ok: false, error: error.message } : { ok: true };
 }
 
 // ---------------------------------------------------------------------------

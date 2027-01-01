@@ -6,6 +6,7 @@ import {
   Edit3,
   Eye,
   FileSpreadsheet,
+  FileText,
   Folder,
   FolderOpen,
   LayoutDashboard,
@@ -14,10 +15,12 @@ import {
   LogOut,
   Mail,
   MessageCircle,
+  Minus,
   Package,
   Plus,
   Printer,
   RotateCcw,
+  Search,
   Settings,
   ShoppingBag,
   Tag,
@@ -27,10 +30,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AboutContent,
   Coupon,
   HeroSlide,
   Order,
   OrderStatus,
+  PaymentVerificationStatus,
   Product,
   ProductCategory,
   ProductColorOption,
@@ -39,35 +44,58 @@ import type {
   StoreSettings,
 } from '../types';
 import {
+  ALL_ORDER_STATUSES,
+  PREORDER_ADVANCE_PER_UNIT,
   buildOrderCustomerMessage,
   buildProductShareUrl,
   buildWhatsAppUrl,
+  downloadHeroSlidesCSVTemplate,
   downloadProductCSVTemplate,
   exportOrdersToCSV,
   formatBDT,
+  getPaymentVerificationLabel,
+  getProductStockStatus,
+  parseHeroSlidesCSV,
   parseProductsCSV,
   type BulkCSVResult,
 } from '../utils/store';
 import { slugifyCategory, type SupabaseStatus } from '../lib/supabase';
+import {
+  auditProductSeo,
+  generateDefaultImageAlt,
+  generateDefaultProductSeoDescription,
+  generateDefaultProductSeoTitle,
+  slugifySeo,
+} from '../lib/seo';
+import { AboutUsAdmin } from './AboutUsAdmin';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ProductMedia } from './ProductMedia';
+import { SeoOverviewAdmin } from './SeoOverviewAdmin';
 
 interface AdminPanelProps {
   products: Product[];
   orders: Order[];
   coupons: Coupon[];
   settings: StoreSettings;
+  aboutContent: AboutContent;
   onExitAdmin: () => void;
   onSaveProduct: (product: Product) => void;
+  onAdjustProductStock: (productId: string, delta: number) => void;
   onBulkImportProducts: (products: Product[]) => void;
   onDeleteProduct: (productId: string) => void;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  onVerifyOrderPayment: (
+    orderId: string,
+    action: 'verify' | 'reject' | 'info_requested',
+    adminNote?: string
+  ) => void;
   onUpdateOrderCourier: (orderId: string, courierName: string, trackingCode: string) => void;
   onDeleteOrder: (orderId: string) => void;
   onAddCoupon: (coupon: Coupon) => void;
   onToggleCoupon: (couponId: string) => void;
   onDeleteCoupon: (couponId: string) => void;
   onSaveSettings: (settings: StoreSettings) => void;
+  onSaveAboutContent: (content: AboutContent) => Promise<{ ok: boolean; error?: string }> | void;
   onResetDemoData: () => void;
   gmailConnected: boolean;
   gmailUserEmail: string | null;
@@ -86,11 +114,13 @@ interface AdminPanelProps {
   onUploadImage: (file: File, folderPath: string) => Promise<{ url: string | null; error: string | null }>;
 }
 
-type AdminTab = 'overview' | 'products' | 'orders' | 'coupons' | 'settings';
+type AdminTab = 'overview' | 'products' | 'orders' | 'coupons' | 'about' | 'seo' | 'settings';
+type StockFilter = 'all' | 'low_stock' | 'out_of_stock' | 'preorder';
 
 const CATEGORIES: ProductCategory[] = [
   'Trending Product',
   'Combo Offer',
+  'Pre-Order Products',
   'T-Shirt',
   'Bags',
   'Jewelry',
@@ -98,7 +128,7 @@ const CATEGORIES: ProductCategory[] = [
   'Electronic Gadget',
   'Toy',
 ];
-const ORDER_STATUSES: OrderStatus[] = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
+const ORDER_STATUSES: OrderStatus[] = ALL_ORDER_STATUSES;
 
 const PRESET_COLORS: Array<{ name: string; hex: string }> = [
   { name: 'Black', hex: '#171717' },
@@ -118,15 +148,38 @@ const PRESET_COLORS: Array<{ name: string; hex: string }> = [
 function statusBadgeStyle(status: OrderStatus): string {
   switch (status) {
     case 'Delivered':
+    case 'Completed':
       return 'bg-[#EEF4F2] text-[#16423C]';
     case 'Confirmed':
+    case 'Pre-Order Confirmed':
       return 'bg-sky-50 text-sky-800';
     case 'Shipped':
+    case 'Pre-Order Processing':
+    case 'Ready for Delivery':
       return 'bg-indigo-50 text-indigo-800';
+    case 'Pre-Order Payment Submitted':
+      return 'bg-violet-50 text-violet-800';
     case 'Cancelled':
       return 'bg-red-50 text-red-700';
     default:
       return 'bg-amber-50 text-amber-800';
+  }
+}
+
+function verificationBadgeStyle(status?: PaymentVerificationStatus): string {
+  switch (status) {
+    case 'verified':
+      return 'bg-[#EEF4F2] text-[#16423C]';
+    case 'submitted':
+      return 'bg-violet-50 text-violet-800';
+    case 'rejected':
+      return 'bg-red-50 text-red-700';
+    case 'info_requested':
+      return 'bg-amber-50 text-amber-800';
+    case 'pending':
+      return 'bg-amber-50 text-amber-800';
+    default:
+      return 'bg-neutral-100 text-neutral-600';
   }
 }
 
@@ -135,17 +188,21 @@ export function AdminPanel({
   orders,
   coupons,
   settings,
+  aboutContent,
   onExitAdmin,
   onSaveProduct,
+  onAdjustProductStock,
   onBulkImportProducts,
   onDeleteProduct,
   onUpdateOrderStatus,
+  onVerifyOrderPayment,
   onUpdateOrderCourier,
   onDeleteOrder,
   onAddCoupon,
   onToggleCoupon,
   onDeleteCoupon,
   onSaveSettings,
+  onSaveAboutContent,
   onResetDemoData,
   gmailConnected,
   gmailUserEmail,
@@ -175,6 +232,7 @@ export function AdminPanel({
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'All'>('All');
   const [inspectingOrder, setInspectingOrder] = useState<Order | null>(null);
+  const [paymentNoteDraft, setPaymentNoteDraft] = useState('');
   const [courierDraftName, setCourierDraftName] = useState('Steadfast');
   const [courierDraftCode, setCourierDraftCode] = useState('');
   const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
@@ -184,13 +242,22 @@ export function AdminPanel({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isNewProduct, setIsNewProduct] = useState(false);
 
-  // Bulk CSV upload modal
+  // Bulk CSV upload modal (Products)
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [csvFileName, setCsvFileName] = useState('');
   const [csvResult, setCsvResult] = useState<BulkCSVResult | null>(null);
   const [csvTargetCategory, setCsvTargetCategory] = useState<ProductCategory | null>(null);
   const [selectedAdminCategory, setSelectedAdminCategory] = useState<ProductCategory | 'All'>('All');
+  const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Hero Trending Slider Bulk CSV Import modal
+  const [heroCsvModalOpen, setHeroCsvModalOpen] = useState(false);
+  const [heroCsvFileName, setHeroCsvFileName] = useState('');
+  const [heroCsvRawText, setHeroCsvRawText] = useState('');
+  const [heroCsvMode, setHeroCsvMode] = useState<'append' | 'replace'>('append');
+  const [heroCsvReplaceConfirmed, setHeroCsvReplaceConfirmed] = useState(false);
+  const [heroCsvReport, setHeroCsvReport] = useState<string | null>(null);
 
   // Coupon form
   const [newCouponCode, setNewCouponCode] = useState('');
@@ -236,10 +303,19 @@ export function AdminPanel({
   const metrics = useMemo(() => {
     const validOrders = orders.filter((o) => o.status !== 'Cancelled');
     const revenue = validOrders.reduce((s, o) => s + o.total, 0);
-    const pendingCount = orders.filter((o) => o.status === 'Pending').length;
+    const pendingCount = orders.filter(
+      (o) =>
+        o.status === 'Pending' ||
+        o.status === 'Pre-Order Pending Payment' ||
+        o.status === 'Pre-Order Payment Submitted'
+    ).length;
     const codOrders = orders.filter((o) => o.paymentMethod === 'Cash on Delivery').length;
     const waOrders = orders.filter((o) => o.paymentMethod === 'WhatsApp Order').length;
-    const lowStock = products.filter((p) => p.stock <= 10);
+    const lowStock = products.filter((p) => {
+      const st = getProductStockStatus(p);
+      return st === 'low_stock' || st === 'out_of_stock';
+    });
+    const outOfStockCount = products.filter((p) => getProductStockStatus(p) === 'out_of_stock').length;
 
     const byCategory = CATEGORIES.map((cat) => {
       const catRevenue = validOrders.reduce((sum, o) => {
@@ -253,8 +329,22 @@ export function AdminPanel({
     });
 
     const maxCatRev = Math.max(1, ...byCategory.map((b) => b.revenue));
-    return { revenue, pendingCount, codOrders, waOrders, lowStock, byCategory, maxCatRev };
+    return {
+      revenue,
+      pendingCount,
+      codOrders,
+      waOrders,
+      lowStock,
+      outOfStockCount,
+      byCategory,
+      maxCatRev,
+    };
   }, [orders, products]);
+
+  const heroCsvPreview = useMemo(() => {
+    if (!heroCsvRawText.trim()) return null;
+    return parseHeroSlidesCSV(heroCsvRawText, draftSettings.heroSlides, products, heroCsvMode);
+  }, [heroCsvRawText, draftSettings.heroSlides, products, heroCsvMode]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -292,6 +382,9 @@ export function AdminPanel({
       category: chosenCategory,
       price: chosenCategory === 'T-Shirt' ? 850 : 1850,
       stock: 15,
+      lowStockThreshold: 5,
+      allowBackorders: false,
+      isPreOrder: chosenCategory === 'Pre-Order Products',
       origin: 'Dhaka, Bangladesh',
       fabric: 'Quality checked by Erisbd.store',
       description: '',
@@ -316,7 +409,9 @@ export function AdminPanel({
       images: defaultImgs,
       featured: chosenCategory === 'Trending Product',
       tag:
-        chosenCategory === 'Trending Product'
+        chosenCategory === 'Pre-Order Products'
+          ? 'Pre-Order'
+          : chosenCategory === 'Trending Product'
           ? 'Trending'
           : chosenCategory === 'Combo Offer'
           ? 'Combo Offer'
@@ -387,12 +482,18 @@ export function AdminPanel({
   };
 
   const categoryProducts = useMemo(() => {
-    if (selectedAdminCategory === 'All') return products;
-    if (selectedAdminCategory === 'Trending Product') {
-      return products.filter((p) => p.featured || p.category === 'Trending Product');
+    const byCat =
+      selectedAdminCategory === 'All'
+        ? products
+        : selectedAdminCategory === 'Trending Product'
+        ? products.filter((p) => p.featured || p.category === 'Trending Product')
+        : products.filter((p) => p.category === selectedAdminCategory);
+    if (stockFilter === 'all') return byCat;
+    if (stockFilter === 'preorder') {
+      return byCat.filter((p) => Boolean(p.isPreOrder) || p.category === 'Pre-Order Products');
     }
-    return products.filter((p) => p.category === selectedAdminCategory);
-  }, [products, selectedAdminCategory]);
+    return byCat.filter((p) => getProductStockStatus(p) === stockFilter);
+  }, [products, selectedAdminCategory, stockFilter]);
 
   const hiddenCategories = settings.hiddenCategories ?? [];
 
@@ -454,11 +555,22 @@ export function AdminPanel({
   const handleProductSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct || !editingProduct.title.trim()) return;
+    const isPreOrder =
+      Boolean(editingProduct.isPreOrder) || editingProduct.category === 'Pre-Order Products';
+    const syncedCategory: ProductCategory = isPreOrder
+      ? 'Pre-Order Products'
+      : editingProduct.category === 'Pre-Order Products'
+      ? 'Lifestyle Product'
+      : editingProduct.category;
     const totalVariantStock = editingProduct.variants.reduce((s, v) => s + Math.max(0, v.stock), 0);
     onSaveProduct({
       ...editingProduct,
       title: editingProduct.title.trim(),
-      stock: editingProduct.variants.length > 0 ? totalVariantStock : editingProduct.stock,
+      category: syncedCategory,
+      isPreOrder,
+      lowStockThreshold: Math.max(0, Number(editingProduct.lowStockThreshold ?? 5)),
+      allowBackorders: Boolean(editingProduct.allowBackorders),
+      stock: editingProduct.variants.length > 0 ? totalVariantStock : Math.max(0, editingProduct.stock),
       colors: (editingProduct.colors ?? [])
         .filter((c) => c.name.trim())
         .map((c) => ({ ...c, name: c.name.trim() })),
@@ -641,6 +753,8 @@ export function AdminPanel({
       count: metrics.pendingCount > 0 ? metrics.pendingCount : undefined,
     },
     { id: 'coupons', label: 'Coupons', icon: <Tag className="h-4 w-4" />, count: coupons.length },
+    { id: 'about', label: 'About Us', icon: <FileText className="h-4 w-4" /> },
+    { id: 'seo', label: 'SEO', icon: <Search className="h-4 w-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
   ];
 
@@ -774,7 +888,7 @@ export function AdminPanel({
                     {products.length}
                   </p>
                   <p className="mt-1 text-xs text-neutral-400">
-                    {metrics.lowStock.length} low-stock items (≤10)
+                    {metrics.lowStock.length} low / out of stock ({metrics.outOfStockCount} out)
                   </p>
                 </div>
               </div>
@@ -1017,6 +1131,31 @@ export function AdminPanel({
                 })}
               </div>
 
+              {/* Inventory Status Filter Chips */}
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'all', label: 'All Stock' },
+                    { id: 'low_stock', label: `Low Stock (${products.filter((p) => getProductStockStatus(p) === 'low_stock').length})` },
+                    { id: 'out_of_stock', label: `Out of Stock (${metrics.outOfStockCount})` },
+                    { id: 'preorder', label: `Pre-Order (${products.filter((p) => Boolean(p.isPreOrder) || p.category === 'Pre-Order Products').length})` },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setStockFilter(chip.id)}
+                    className={`h-8 rounded-md px-3 text-xs font-medium transition-colors ${
+                      stockFilter === chip.id
+                        ? 'bg-[#16423C] text-white'
+                        : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="overflow-hidden rounded-lg border border-neutral-200 bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
@@ -1080,9 +1219,16 @@ export function AdminPanel({
                                   )}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="truncate font-medium text-neutral-950">
-                                    {product.title}
-                                  </p>
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="truncate font-medium text-neutral-950">
+                                      {product.title}
+                                    </p>
+                                    {(product.isPreOrder || product.category === 'Pre-Order Products') && (
+                                      <span className="shrink-0 rounded bg-[#16423C] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                        PRE-ORDER
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="font-mono text-xs text-neutral-500">{product.sku}</p>
                                 </div>
                               </div>
@@ -1092,15 +1238,53 @@ export function AdminPanel({
                               {formatBDT(product.price)}
                             </td>
                             <td className="py-3 px-3 text-right text-xs tabular-nums">
-                              <span
-                                className={
-                                  product.stock <= 5
-                                    ? 'font-semibold text-red-600'
-                                    : 'text-neutral-700'
-                                }
-                              >
-                                {product.stock}
-                              </span>
+                              {(() => {
+                                const st = getProductStockStatus(product);
+                                const badgeClass =
+                                  st === 'preorder'
+                                    ? 'bg-[#EEF4F2] text-[#16423C]'
+                                    : st === 'out_of_stock'
+                                    ? 'bg-red-50 text-red-700'
+                                    : st === 'low_stock'
+                                    ? 'bg-amber-50 text-amber-800'
+                                    : 'bg-emerald-50 text-emerald-800';
+                                const label =
+                                  st === 'preorder'
+                                    ? 'Pre-Order'
+                                    : st === 'out_of_stock'
+                                    ? 'Out of Stock'
+                                    : st === 'low_stock'
+                                    ? 'Low Stock'
+                                    : 'In Stock';
+                                return (
+                                  <div className="inline-flex flex-col items-end gap-1">
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => onAdjustProductStock(product.id, -1)}
+                                        aria-label={`Decrease stock for ${product.title}`}
+                                        className="flex h-6 w-6 items-center justify-center rounded border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-100"
+                                      >
+                                        <Minus className="h-3 w-3" />
+                                      </button>
+                                      <span className="min-w-[2ch] text-center font-semibold text-neutral-900">
+                                        {product.stock}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => onAdjustProductStock(product.id, 1)}
+                                        aria-label={`Increase stock for ${product.title}`}
+                                        className="flex h-6 w-6 items-center justify-center rounded border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-100"
+                                      >
+                                        <Plus className="h-3 w-3" />
+                                      </button>
+                                    </div>
+                                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${badgeClass}`}>
+                                      {label}
+                                    </span>
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="py-3 px-3 text-center text-xs tabular-nums text-neutral-600">
                               {product.images.length} / 5
@@ -1248,7 +1432,14 @@ export function AdminPanel({
                         filteredOrders.map((order) => (
                           <tr key={order.id} className="hover:bg-neutral-50/70">
                             <td className="py-3 pl-5 pr-3 font-mono text-xs font-semibold text-neutral-950">
-                              {order.id}
+                              <div className="flex items-center gap-1.5">
+                                <span>{order.id}</span>
+                                {order.isPreOrder && (
+                                  <span className="rounded bg-[#16423C] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-white">
+                                    PRE
+                                  </span>
+                                )}
+                              </div>
                               <span className="block font-sans text-[11px] font-normal text-neutral-400">
                                 {new Date(order.createdAt).toLocaleDateString('en-GB', {
                                   day: 'numeric',
@@ -1265,15 +1456,30 @@ export function AdminPanel({
                               <p className="text-[11px] text-neutral-400">{order.deliveryZone}</p>
                             </td>
                             <td className="py-3 px-3 text-xs text-neutral-700">
-                              {order.paymentMethod}
+                              <p>{order.paymentMethod}</p>
                               {order.trxId && (
-                                <span className="block font-mono text-[11px] text-neutral-400">
+                                <span className="block font-mono text-[11px] text-neutral-500">
                                   {order.trxId}
                                 </span>
                               )}
+                              {order.paymentVerificationStatus &&
+                                order.paymentVerificationStatus !== 'not_required' && (
+                                  <span
+                                    className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${verificationBadgeStyle(
+                                      order.paymentVerificationStatus
+                                    )}`}
+                                  >
+                                    {getPaymentVerificationLabel(order.paymentVerificationStatus)}
+                                  </span>
+                                )}
                             </td>
                             <td className="py-3 px-3 text-right font-semibold tabular-nums text-neutral-950">
                               {formatBDT(order.total)}
+                              {order.isPreOrder && (order.advanceRequired ?? 0) > 0 && (
+                                <span className="block text-[10px] font-normal text-[#16423C]">
+                                  Adv: {formatBDT(order.advanceRequired ?? 0)}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3">
                               <select
@@ -1302,6 +1508,7 @@ export function AdminPanel({
                                   type="button"
                                   onClick={() => {
                                     setInspectingOrder(order);
+                                    setPaymentNoteDraft(order.paymentAdminNote || '');
                                     setCourierDraftName(order.courierName || 'Steadfast');
                                     setCourierDraftCode(order.trackingCode || '');
                                   }}
@@ -1610,13 +1817,13 @@ export function AdminPanel({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-sans text-sm font-semibold text-neutral-950">
-                      Hero Trending Slides ({draftSettings.heroSlides.length} / 7)
+                      Hero Trending Slides ({draftSettings.heroSlides.length})
                     </h2>
                     <p className="mt-0.5 text-xs text-neutral-500">
-                      Full-width sliding banners showcased at the top of your storefront.
+                      Full-width sliding banners showcased at the top of your storefront. Add manually or import in bulk via CSV.
                     </p>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700">
                       Interval (sec)
                       <input
@@ -1635,7 +1842,28 @@ export function AdminPanel({
                     </label>
                     <button
                       type="button"
-                      disabled={draftSettings.heroSlides.length >= 7}
+                      onClick={downloadHeroSlidesCSVTemplate}
+                      className="inline-flex h-8 items-center gap-1 rounded border border-neutral-300 bg-white px-2.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      CSV Template
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeroCsvFileName('');
+                        setHeroCsvRawText('');
+                        setHeroCsvMode('append');
+                        setHeroCsvReplaceConfirmed(false);
+                        setHeroCsvModalOpen(true);
+                      }}
+                      className="inline-flex h-8 items-center gap-1 rounded border border-[#16423C]/40 bg-[#EEF4F2] px-2.5 text-xs font-medium text-[#16423C] hover:bg-[#DDEAE6]"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Bulk CSV Upload
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         const newSlide: HeroSlide = {
                           id: `slide-${Date.now()}`,
@@ -1645,13 +1873,15 @@ export function AdminPanel({
                           subtitle: 'Available with Cash on Delivery across Bangladesh.',
                           ctaLabel: 'Shop Now',
                           category: 'Bags',
+                          displayOrder: draftSettings.heroSlides.length + 1,
+                          active: true,
                         };
                         setDraftSettings({
                           ...draftSettings,
                           heroSlides: [...draftSettings.heroSlides, newSlide],
                         });
                       }}
-                      className="inline-flex h-8 items-center gap-1 rounded border border-neutral-300 bg-white px-2.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-40"
+                      className="inline-flex h-8 items-center gap-1 rounded border border-neutral-300 bg-white px-2.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Add Slide
@@ -1659,11 +1889,29 @@ export function AdminPanel({
                   </div>
                 </div>
 
+                {heroCsvReport && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[#16423C]/20 bg-[#EEF4F2] px-3.5 py-2.5 text-xs text-[#16423C]">
+                    <span>{heroCsvReport}</span>
+                    <button
+                      type="button"
+                      onClick={() => setHeroCsvReport(null)}
+                      className="p-0.5 hover:opacity-70"
+                      aria-label="Dismiss import report"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 <div className="space-y-4">
                   {draftSettings.heroSlides.map((slide, idx) => (
                     <div
                       key={slide.id}
-                      className="flex flex-col gap-3 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-3.5 sm:flex-row"
+                      className={`flex flex-col gap-3 rounded-lg border p-3.5 sm:flex-row ${
+                        slide.active === false
+                          ? 'border-neutral-200 bg-neutral-100/70 opacity-75'
+                          : 'border-neutral-200 bg-[#FAFAFA]'
+                      }`}
                     >
                       <div className="h-24 w-full shrink-0 overflow-hidden rounded border border-neutral-200 bg-white sm:w-32">
                         {slide.image ? (
@@ -1734,6 +1982,7 @@ export function AdminPanel({
                               next[idx] = {
                                 ...slide,
                                 productId: e.target.value || undefined,
+                                sku: prod?.sku ?? slide.sku,
                                 category: prod?.category ?? slide.category,
                               };
                               setDraftSettings({ ...draftSettings, heroSlides: next });
@@ -1793,6 +2042,63 @@ export function AdminPanel({
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={slide.destinationUrl ?? ''}
+                          onChange={(e) => {
+                            const next = [...draftSettings.heroSlides];
+                            next[idx] = {
+                              ...slide,
+                              destinationUrl: e.target.value || undefined,
+                            };
+                            setDraftSettings({ ...draftSettings, heroSlides: next });
+                          }}
+                          placeholder="Destination URL (optional, e.g. /product/...)"
+                          className="h-8 rounded border border-neutral-300 bg-white px-2.5 text-[11px]"
+                        />
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <input
+                            type="text"
+                            value={slide.sku ?? ''}
+                            onChange={(e) => {
+                              const next = [...draftSettings.heroSlides];
+                              next[idx] = { ...slide, sku: e.target.value || undefined };
+                              setDraftSettings({ ...draftSettings, heroSlides: next });
+                            }}
+                            placeholder="SKU"
+                            className="h-8 w-24 rounded border border-neutral-300 bg-white px-2 font-mono text-[11px]"
+                          />
+                          <label className="inline-flex items-center gap-1 text-neutral-600">
+                            Order
+                            <input
+                              type="number"
+                              min={0}
+                              value={slide.displayOrder ?? idx + 1}
+                              onChange={(e) => {
+                                const next = [...draftSettings.heroSlides];
+                                next[idx] = {
+                                  ...slide,
+                                  displayOrder: Math.max(0, Number(e.target.value) || 0),
+                                };
+                                setDraftSettings({ ...draftSettings, heroSlides: next });
+                              }}
+                              className="h-8 w-14 rounded border border-neutral-300 bg-white px-1.5 tabular-nums text-[11px]"
+                            />
+                          </label>
+                          <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 font-medium text-neutral-700">
+                            <input
+                              type="checkbox"
+                              checked={slide.active !== false}
+                              onChange={(e) => {
+                                const next = [...draftSettings.heroSlides];
+                                next[idx] = { ...slide, active: e.target.checked };
+                                setDraftSettings({ ...draftSettings, heroSlides: next });
+                              }}
+                              className="h-3.5 w-3.5 accent-[#16423C]"
+                            />
+                            Active
+                          </label>
                         </div>
                       </div>
                     </div>
@@ -2117,6 +2423,32 @@ export function AdminPanel({
               </div>
             </form>
           )}
+
+          {/* ABOUT US CMS */}
+          {tab === 'about' && (
+            <AboutUsAdmin
+              content={aboutContent}
+              settings={settings}
+              supabaseStatus={supabaseStatus}
+              supabaseAdminEmail={supabaseAdminEmail}
+              onSave={onSaveAboutContent}
+              onUploadImage={onUploadImage}
+            />
+          )}
+
+          {/* SEO OVERVIEW & METADATA */}
+          {tab === 'seo' && (
+            <SeoOverviewAdmin
+              products={products}
+              settings={settings}
+              aboutContent={aboutContent}
+              onSaveSettings={onSaveSettings}
+              onEditProduct={(prod) => {
+                setIsNewProduct(false);
+                setEditingProduct({ ...prod });
+              }}
+            />
+          )}
         </main>
       </div>
 
@@ -2238,6 +2570,124 @@ export function AdminPanel({
                   }
                   className="mt-1 w-full rounded-md border border-neutral-300 p-3 text-sm"
                 />
+              </div>
+
+              {/* Pre-Order & Inventory Rules */}
+              <div className="sm:col-span-2 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-neutral-900">
+                      Product Type &amp; Pre-Order Mode
+                    </p>
+                    <p className="text-[11px] text-neutral-500">
+                      Pre-order items automatically join the &ldquo;Pre-Order Products&rdquo; category and require {formatBDT(PREORDER_ADVANCE_PER_UNIT)} advance per unit.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-md border border-neutral-300 bg-white p-0.5 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          isPreOrder: false,
+                          category:
+                            editingProduct.category === 'Pre-Order Products'
+                              ? 'Lifestyle Product'
+                              : editingProduct.category,
+                        })
+                      }
+                      className={`rounded px-3 py-1.5 transition-colors ${
+                        !editingProduct.isPreOrder &&
+                        editingProduct.category !== 'Pre-Order Products'
+                          ? 'bg-[#16423C] text-white'
+                          : 'text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                    >
+                      Regular Product
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          isPreOrder: true,
+                          category: 'Pre-Order Products',
+                        })
+                      }
+                      className={`rounded px-3 py-1.5 transition-colors ${
+                        editingProduct.isPreOrder ||
+                        editingProduct.category === 'Pre-Order Products'
+                          ? 'bg-[#16423C] text-white'
+                          : 'text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                    >
+                      Pre-Order Product
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700">
+                      Total Stock Qty
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={editingProduct.variants.length > 0}
+                      value={
+                        editingProduct.variants.length > 0
+                          ? editingProduct.variants.reduce((s, v) => s + Math.max(0, v.stock), 0)
+                          : editingProduct.stock
+                      }
+                      onChange={(e) =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          stock: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="mt-1 h-9 w-full rounded border border-neutral-300 bg-white px-2.5 text-sm tabular-nums disabled:bg-neutral-100"
+                    />
+                    {editingProduct.variants.length > 0 && (
+                      <p className="mt-0.5 text-[10px] text-neutral-500">
+                        Auto-summed from options below
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700">
+                      Low-Stock Threshold
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editingProduct.lowStockThreshold ?? 5}
+                      onChange={(e) =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          lowStockThreshold: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="mt-1 h-9 w-full rounded border border-neutral-300 bg-white px-2.5 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div className="flex items-center pt-4">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-700">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingProduct.allowBackorders)}
+                        onChange={(e) =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            allowBackorders: e.target.checked,
+                          })
+                        }
+                        className="h-4 w-4 accent-[#16423C]"
+                      />
+                      Allow backorders when 0
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2545,6 +2995,170 @@ export function AdminPanel({
               </div>
             </div>
 
+            {/* Search Engine Optimization (SEO) */}
+            <div className="rounded-lg border border-neutral-200 bg-[#FAFAFA] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-sans text-sm font-semibold text-neutral-950">
+                    Search Engine Optimization (SEO)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Optional custom metadata for Google search snippets, social sharing, and sitemaps.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-neutral-800">
+                  <input
+                    type="checkbox"
+                    checked={editingProduct.isIndexable !== false}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        isIndexable: e.target.checked,
+                      })
+                    }
+                    className="rounded border-neutral-300 text-[#16423C]"
+                  />
+                  Index in Google
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-neutral-700">
+                      SEO Title ({(editingProduct.seoTitle ?? '').length}/65)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          seoTitle: generateDefaultProductSeoTitle(
+                            editingProduct,
+                            settings.storeName
+                          ),
+                        })
+                      }
+                      className="text-[11px] font-medium text-[#16423C] hover:underline"
+                    >
+                      Auto-generate
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={editingProduct.seoTitle ?? ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, seoTitle: e.target.value })
+                    }
+                    placeholder={generateDefaultProductSeoTitle(editingProduct, settings.storeName)}
+                    className="mt-1 h-9 w-full rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-neutral-700">
+                      Meta Description ({(editingProduct.seoDescription ?? '').length}/165)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          seoDescription: generateDefaultProductSeoDescription(
+                            editingProduct,
+                            settings.storeName
+                          ),
+                        })
+                      }
+                      className="text-[11px] font-medium text-[#16423C] hover:underline"
+                    >
+                      Auto-generate
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    maxLength={240}
+                    value={editingProduct.seoDescription ?? ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, seoDescription: e.target.value })
+                    }
+                    placeholder={generateDefaultProductSeoDescription(
+                      editingProduct,
+                      settings.storeName
+                    )}
+                    className="mt-1 w-full rounded border border-neutral-300 bg-white p-2 text-xs text-neutral-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Custom URL Slug (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.seoSlug ?? ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, seoSlug: e.target.value })
+                    }
+                    placeholder={slugifySeo(editingProduct.title || 'product-name')}
+                    className="mt-1 h-9 w-full rounded border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Primary Image ALT Text
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.imageAlt ?? ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, imageAlt: e.target.value })
+                    }
+                    placeholder={generateDefaultImageAlt(editingProduct)}
+                    className="mt-1 h-9 w-full rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Canonical URL Override (optional, leave blank for default)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.canonicalUrl ?? ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, canonicalUrl: e.target.value })
+                    }
+                    placeholder="https://erisbd.store/product/..."
+                    className="mt-1 h-9 w-full rounded border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const issues = auditProductSeo(editingProduct, products, hiddenCategories);
+                if (issues.length === 0) return null;
+                return (
+                  <div className="rounded border border-amber-200 bg-amber-50/70 p-3 space-y-1">
+                    <p className="text-[11px] font-semibold text-amber-900">SEO Audit Notes</p>
+                    {issues.map((issue) => (
+                      <p
+                        key={issue.code}
+                        className={`text-[11px] ${
+                          issue.severity === 'error' ? 'font-medium text-red-700' : 'text-amber-800'
+                        }`}
+                      >
+                        • {issue.message}
+                      </p>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
             <div className="flex items-center justify-end gap-3 border-t border-neutral-200 pt-5">
               <button
                 type="button"
@@ -2610,8 +3224,106 @@ export function AdminPanel({
 
             {(() => {
               const liveOrder = orders.find((o) => o.id === inspectingOrder.id) ?? inspectingOrder;
+              const showPaymentReview =
+                liveOrder.isPreOrder ||
+                liveOrder.paymentMethod === 'bKash' ||
+                Boolean(liveOrder.trxId) ||
+                (liveOrder.paymentVerificationStatus &&
+                  liveOrder.paymentVerificationStatus !== 'not_required');
               return (
                 <>
+                  {showPaymentReview && (
+                    <div className="mt-4 rounded-lg border border-[#16423C]/20 bg-[#EEF4F2]/40 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-neutral-900">
+                          bKash Payment Verification
+                        </p>
+                        <span
+                          className={`rounded px-2 py-0.5 text-[11px] font-medium ${verificationBadgeStyle(
+                            liveOrder.paymentVerificationStatus
+                          )}`}
+                        >
+                          {getPaymentVerificationLabel(liveOrder.paymentVerificationStatus)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <p className="text-neutral-500">Customer TrxID</p>
+                          <p className="font-mono font-semibold text-neutral-950">
+                            {liveOrder.trxId || 'Not submitted yet'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-neutral-500">
+                            {liveOrder.isPreOrder ? 'Advance Required' : 'Order Amount'}
+                          </p>
+                          <p className="font-semibold tabular-nums text-neutral-950">
+                            {formatBDT(
+                              liveOrder.isPreOrder
+                                ? liveOrder.advanceRequired ?? 0
+                                : liveOrder.total
+                            )}
+                          </p>
+                        </div>
+                        {liveOrder.isPreOrder && (
+                          <div>
+                            <p className="text-neutral-500">Remaining Balance</p>
+                            <p className="font-medium tabular-nums text-neutral-800">
+                              {formatBDT(liveOrder.remainingBalance ?? 0)}
+                            </p>
+                          </div>
+                        )}
+                        {liveOrder.paymentSubmittedAt && (
+                          <div>
+                            <p className="text-neutral-500">Submitted At</p>
+                            <p className="text-neutral-800">
+                              {new Date(liveOrder.paymentSubmittedAt).toLocaleString('en-GB')}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      <input
+                        type="text"
+                        value={paymentNoteDraft}
+                        onChange={(e) => setPaymentNoteDraft(e.target.value)}
+                        placeholder="Optional note to customer (e.g. reason for rejection or info requested)"
+                        className="h-9 w-full rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900"
+                      />
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onVerifyOrderPayment(liveOrder.id, 'verify', paymentNoteDraft.trim() || undefined);
+                          }}
+                          className="h-8 rounded bg-[#16423C] px-3 text-xs font-medium text-white hover:bg-[#0F2F2B]"
+                        >
+                          Verify Payment
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onVerifyOrderPayment(liveOrder.id, 'reject', paymentNoteDraft.trim() || undefined);
+                          }}
+                          className="h-8 rounded border border-red-300 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50"
+                        >
+                          Reject Payment
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onVerifyOrderPayment(liveOrder.id, 'info_requested', paymentNoteDraft.trim() || undefined);
+                          }}
+                          className="h-8 rounded border border-amber-300 bg-white px-3 text-xs font-medium text-amber-800 hover:bg-amber-50"
+                        >
+                          Request Info
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="mt-4 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-3.5">
                     <p className="text-xs font-semibold text-neutral-800">
                       Courier &amp; Tracking
@@ -2974,6 +3686,219 @@ export function AdminPanel({
                 className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-semibold text-white hover:bg-[#0F2F2B] disabled:opacity-40"
               >
                 Import {csvResult && csvResult.products.length > 0 ? `${csvResult.products.length} ` : ''}Products
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hero Trending Slider Bulk CSV Import Modal */}
+      {heroCsvModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-[2px]">
+          <div className="relative my-8 w-full max-w-3xl rounded-xl bg-white p-6 shadow-2xl sm:p-8 space-y-5">
+            <button
+              type="button"
+              onClick={() => setHeroCsvModalOpen(false)}
+              aria-label="Close hero slider CSV modal"
+              className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            <div>
+              <p className="text-xs font-medium text-[#16423C]">Hero Trending Slider</p>
+              <h2 className="mt-1 font-display text-2xl font-medium text-neutral-950">
+                Bulk CSV Upload
+              </h2>
+              <p className="mt-1 text-sm text-neutral-500">
+                Upload a CSV containing SKU or product ID, product name, image URL, destination URL, display order, and active status.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-[#FAFAFA] px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="font-medium text-neutral-700">Import mode:</label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-neutral-800">
+                  <input
+                    type="radio"
+                    name="hero-csv-mode"
+                    checked={heroCsvMode === 'append'}
+                    onChange={() => {
+                      setHeroCsvMode('append');
+                      setHeroCsvReplaceConfirmed(false);
+                    }}
+                    className="accent-[#16423C]"
+                  />
+                  Append new slides
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-neutral-800">
+                  <input
+                    type="radio"
+                    name="hero-csv-mode"
+                    checked={heroCsvMode === 'replace'}
+                    onChange={() => setHeroCsvMode('replace')}
+                    className="accent-[#16423C]"
+                  />
+                  Replace all existing
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={downloadHeroSlidesCSVTemplate}
+                className="inline-flex h-8 items-center gap-1 rounded border border-neutral-300 bg-white px-2.5 font-medium text-neutral-700 hover:bg-neutral-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download Sample CSV
+              </button>
+            </div>
+
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-neutral-300 bg-[#FAFAFA] px-4 py-7 text-center hover:border-[#16423C]/50">
+              <Upload className="h-6 w-6 text-[#16423C]" />
+              <span className="text-sm font-medium text-neutral-900">
+                {heroCsvFileName || 'Choose a .csv file for Hero Trending Slides'}
+              </span>
+              <span className="text-xs text-neutral-500">
+                Headers supported: sku, productName, imageUrl, destinationUrl, eyebrow, subtitle, ctaLabel, category, displayOrder, active
+              </span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setHeroCsvFileName(file.name);
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    setHeroCsvRawText(typeof reader.result === 'string' ? reader.result : '');
+                  };
+                  reader.readAsText(file);
+                }}
+              />
+            </label>
+
+            {heroCsvPreview && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-3 text-xs font-medium">
+                  <span className="rounded bg-[#EEF4F2] px-2.5 py-1 text-[#16423C]">
+                    Valid rows: {heroCsvPreview.validSlides.length}
+                  </span>
+                  <span className="rounded bg-red-50 px-2.5 py-1 text-red-700">
+                    Invalid / skipped: {heroCsvPreview.rows.filter((r) => !r.valid).length}
+                  </span>
+                </div>
+
+                {heroCsvPreview.errors.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700 space-y-1">
+                    {heroCsvPreview.errors.map((err, i) => (
+                      <p key={`hero-err-${i}`}>{err}</p>
+                    ))}
+                  </div>
+                )}
+
+                {heroCsvPreview.validSlides.length > 0 && (
+                  <div className="overflow-hidden rounded-lg border border-neutral-200">
+                    <div className="max-h-56 overflow-y-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 border-b border-neutral-200 bg-[#FAFAFA] text-neutral-500">
+                          <tr>
+                            <th className="py-2 pl-3 pr-2 font-medium">Order</th>
+                            <th className="py-2 px-2 font-medium">Title / SKU</th>
+                            <th className="py-2 px-2 font-medium">Link</th>
+                            <th className="py-2 pl-2 pr-3 font-medium text-right">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100">
+                          {heroCsvPreview.validSlides.map((s) => (
+                            <tr key={s.id}>
+                              <td className="py-2 pl-3 pr-2 tabular-nums text-neutral-600">
+                                {s.displayOrder ?? 1}
+                              </td>
+                              <td className="py-2 px-2">
+                                <p className="font-medium text-neutral-900">{s.title}</p>
+                                {s.sku && (
+                                  <p className="font-mono text-[10px] text-neutral-500">{s.sku}</p>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-neutral-600 truncate max-w-[200px]">
+                                {s.destinationUrl || s.category || 'Catalog'}
+                              </td>
+                              <td className="py-2 pl-2 pr-3 text-right">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    s.active === false
+                                      ? 'bg-neutral-100 text-neutral-500'
+                                      : 'bg-[#EEF4F2] text-[#16423C]'
+                                  }`}
+                                >
+                                  {s.active === false ? 'Inactive' : 'Active'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {heroCsvMode === 'replace' && heroCsvPreview.validSlides.length > 0 && (
+                  <label className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={heroCsvReplaceConfirmed}
+                      onChange={(e) => setHeroCsvReplaceConfirmed(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#16423C]"
+                    />
+                    <span>
+                      I confirm replacing all <strong>{draftSettings.heroSlides.length}</strong> existing hero slider entries with these <strong>{heroCsvPreview.validSlides.length}</strong> imported slides.
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-3 border-t border-neutral-200 pt-4">
+              <button
+                type="button"
+                onClick={() => setHeroCsvModalOpen(false)}
+                className="h-10 rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !heroCsvPreview ||
+                  heroCsvPreview.validSlides.length === 0 ||
+                  (heroCsvMode === 'replace' && !heroCsvReplaceConfirmed)
+                }
+                onClick={() => {
+                  if (!heroCsvPreview || heroCsvPreview.validSlides.length === 0) return;
+                  const imported = heroCsvPreview.validSlides;
+                  const invalidCount = heroCsvPreview.rows.filter((r) => !r.valid).length;
+                  const nextSlides =
+                    heroCsvMode === 'replace'
+                      ? imported
+                      : [...draftSettings.heroSlides, ...imported];
+                  const nextSettings: StoreSettings = {
+                    ...draftSettings,
+                    heroSlides: nextSlides,
+                  };
+                  setDraftSettings(nextSettings);
+                  onSaveSettings(nextSettings);
+                  setHeroCsvReport(
+                    `Imported ${imported.length} hero slide${imported.length === 1 ? '' : 's'} (${heroCsvMode === 'replace' ? 'replaced existing' : 'appended'})` +
+                      (invalidCount > 0 ? `. Skipped ${invalidCount} invalid/duplicate row${invalidCount === 1 ? '' : 's'}.` : '.')
+                  );
+                  setHeroCsvModalOpen(false);
+                }}
+                className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-semibold text-white hover:bg-[#0F2F2B] disabled:opacity-40"
+              >
+                Confirm Import
+                {heroCsvPreview && heroCsvPreview.validSlides.length > 0
+                  ? ` (${heroCsvPreview.validSlides.length})`
+                  : ''}
               </button>
             </div>
           </div>

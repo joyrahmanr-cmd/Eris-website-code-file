@@ -7,6 +7,7 @@ import type { PolicyType } from './PolicyModal';
 interface FooterProps {
   settings: StoreSettings;
   onSelectCategory: (cat: ProductCategory | 'All') => void;
+  onOpenAbout?: () => void;
   onOpenTrackOrder: () => void;
   onOpenPolicy: (policy: PolicyType) => void;
 }
@@ -52,27 +53,28 @@ const SOCIAL_LINKS = [
 export function Footer({
   settings,
   onSelectCategory,
+  onOpenAbout,
   onOpenTrackOrder,
   onOpenPolicy,
 }: FooterProps) {
   const displayPhone = settings.supportPhone || `+${settings.whatsappNumber}`;
 
   return (
-    <footer className="border-t border-neutral-200 bg-white">
+    <footer className="border-t border-[#ECEAE5] bg-white">
       <div className="mx-auto max-w-[1440px] px-4 py-10 sm:px-6 lg:px-10">
         <div className="flex flex-col justify-between gap-8 lg:flex-row lg:items-start">
           {/* Brand, Contact & Socials */}
           <div className="space-y-4">
-            <p className="font-display text-2xl font-semibold tracking-tight text-neutral-950">
+            <p className="font-display text-2xl font-semibold tracking-tight text-[#1C1C1C]">
               {settings.storeName}
             </p>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-neutral-600">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#6B6862]">
               <a
                 href={`tel:${SUPPORT_24_7_TEL}`}
-                className="inline-flex items-center gap-1.5 font-medium text-neutral-900 hover:text-[#16423C]"
+                className="inline-flex items-center gap-1.5 font-medium text-[#1C1C1C] hover:text-[#C84C18]"
               >
-                <PhoneCall className="h-3.5 w-3.5 text-[#16423C]" />
+                <PhoneCall className="h-3.5 w-3.5 text-[#C84C18]" />
                 <span className="tabular-nums">24/7 Support: {SUPPORT_24_7_DISPLAY}</span>
               </a>
               <a
@@ -89,14 +91,14 @@ export function Footer({
               </a>
               <a
                 href={`mailto:${settings.supportEmail}`}
-                className="inline-flex items-center gap-1.5 hover:text-[#16423C]"
+                className="inline-flex items-center gap-1.5 hover:text-[#C84C18]"
               >
-                <Mail className="h-3.5 w-3.5 text-[#16423C]" />
+                <Mail className="h-3.5 w-3.5 text-[#C84C18]" />
                 <span>{settings.supportEmail}</span>
               </a>
               {settings.showroomAddress && (
-                <span className="inline-flex items-center gap-1.5 text-neutral-600">
-                  <MapPin className="h-3.5 w-3.5 text-[#16423C]" />
+                <span className="inline-flex items-center gap-1.5 text-[#6B6862]">
+                  <MapPin className="h-3.5 w-3.5 text-[#C84C18]" />
                   <span>{settings.showroomAddress}</span>
                 </span>
               )}
@@ -112,7 +114,7 @@ export function Footer({
                   rel="noopener noreferrer"
                   aria-label={`Follow ${settings.storeName} on ${social.name}`}
                   title={social.name}
-                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-700 transition-colors ${social.bgClass}`}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#ECEAE5] bg-[#FAF9F6] text-[#1C1C1C] transition-colors ${social.bgClass}`}
                 >
                   {social.icon}
                 </a>
@@ -127,6 +129,7 @@ export function Footer({
                 'All',
                 'Trending Product',
                 'Combo Offer',
+                'Pre-Order Products',
                 'T-Shirt',
                 'Bags',
                 'Jewelry',
@@ -143,12 +146,17 @@ export function Footer({
                   key={cat}
                   type="button"
                   onClick={() => onSelectCategory(cat)}
-                  className="hover:text-[#16423C]"
+                  className="hover:text-[#C84C18]"
                 >
                   {cat === 'All' ? 'All' : cat}
                 </button>
               ))}
-            <button type="button" onClick={onOpenTrackOrder} className="hover:text-[#16423C]">
+            {onOpenAbout && (
+              <button type="button" onClick={onOpenAbout} className="hover:text-[#C84C18]">
+                About Us
+              </button>
+            )}
+            <button type="button" onClick={onOpenTrackOrder} className="hover:text-[#C84C18]">
               Track Order
             </button>
           </nav>
@@ -164,21 +172,21 @@ export function Footer({
             <button
               type="button"
               onClick={() => onOpenPolicy('privacy')}
-              className="hover:text-[#16423C]"
+              className="hover:text-[#C84C18]"
             >
               Privacy Policy
             </button>
             <button
               type="button"
               onClick={() => onOpenPolicy('terms')}
-              className="hover:text-[#16423C]"
+              className="hover:text-[#C84C18]"
             >
               Terms
             </button>
             <button
               type="button"
               onClick={() => onOpenPolicy('returns')}
-              className="hover:text-[#16423C]"
+              className="hover:text-[#C84C18]"
             >
               Return Policy
             </button>
@@ -201,7 +209,7 @@ export function Footer({
               Nagad
             </span>
             {/* Cash on Delivery badge */}
-            <span className="inline-flex h-7 items-center rounded border border-[#16423C]/20 bg-[#EEF4F2] px-2.5 text-[11px] font-semibold text-[#16423C]">
+            <span className="inline-flex h-7 items-center rounded-full border border-[#C84C18]/25 bg-[#FDF0EA] px-2.5 text-[11px] font-semibold text-[#C84C18]">
               Cash on Delivery
             </span>
           </div>

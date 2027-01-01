@@ -113,7 +113,7 @@ export function PolicyModal({ policy, settings, onClose }: PolicyModalProps) {
             <X className="h-5 w-5" />
           </button>
 
-          <p className="text-xs font-medium tracking-wide text-[#16423C]">{active.eyebrow}</p>
+          <p className="text-xs font-medium tracking-wide text-[#C84C18]">{active.eyebrow}</p>
           <h2
             id="policy-modal-title"
             className="mt-1 font-display text-2xl sm:text-3xl font-medium text-neutral-950"
@@ -137,7 +137,7 @@ export function PolicyModal({ policy, settings, onClose }: PolicyModalProps) {
             <button
               type="button"
               onClick={onClose}
-              className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B]"
+              className="h-10 rounded-md bg-[#C84C18] px-5 text-sm font-medium text-white hover:bg-[#AE4012]"
             >
               Close
             </button>

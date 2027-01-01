@@ -116,7 +116,7 @@ function buildHtmlEmail(order: NotifyOrderPayload, storeName: string): string {
 
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:580px;margin:0 auto;color:#111;padding:24px;border:1px solid #e5e5e5;border-radius:8px;">
-      <p style="margin:0;color:#16423C;font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">${escapeHtml(storeName)} · New Order</p>
+      <p style="margin:0;color:#C84C18;font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">${escapeHtml(storeName)} · New Order</p>
       <h1 style="margin:6px 0 18px;font-size:24px;">Order #${escapeHtml(order.id)}</h1>
       <table style="width:100%;font-size:13px;background:#fafafa;padding:12px;border-radius:6px;margin-bottom:18px;">
         <tr><td style="color:#666;padding:3px 0;width:110px;">Customer</td><td><strong>${escapeHtml(order.customerName)}</strong></td></tr>
@@ -137,7 +137,7 @@ function buildHtmlEmail(order: NotifyOrderPayload, storeName: string): string {
       </table>
       <div style="margin-top:16px;font-size:13px;text-align:right;">
         <p style="margin:4px 0;color:#555;">Subtotal: ${formatBDT(order.subtotal)}</p>
-        ${Number(order.discount) > 0 ? `<p style="margin:4px 0;color:#16423C;">Discount: -${formatBDT(order.discount)}</p>` : ''}
+        ${Number(order.discount) > 0 ? `<p style="margin:4px 0;color:#C84C18;">Discount: -${formatBDT(order.discount)}</p>` : ''}
         <p style="margin:4px 0;color:#555;">Delivery: ${Number(order.deliveryFee) === 0 ? 'Free' : formatBDT(order.deliveryFee)}</p>
         <p style="margin:10px 0 0;font-size:16px;font-weight:700;">Total: ${formatBDT(order.total)}</p>
       </div>

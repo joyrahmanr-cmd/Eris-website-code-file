@@ -6,6 +6,32 @@ import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import {
+  CATEGORY_DEFAULT_DESCRIPTIONS,
+  buildAboutFallbackHtml,
+  buildBreadcrumbJsonLd,
+  buildCategoryFallbackHtml,
+  buildCategoryPath,
+  buildCollectionPageJsonLd,
+  buildOrganizationJsonLd,
+  buildProductFallbackHtml,
+  buildProductJsonLd,
+  buildRobotsTxt,
+  buildSitemapXml,
+  buildWebSiteJsonLd,
+  escapeXml,
+  extractCategorySlugFromPath,
+  extractCustomProductSlugFromPath,
+  generateDefaultProductSeoDescription,
+  generateDefaultProductSeoTitle,
+  injectSeoIntoHtml,
+  normalizeCanonicalOrigin,
+  resolveProductCanonicalUrl,
+  slugToCategory,
+  slugifySeo,
+  toAbsoluteUrl,
+} from './src/lib/seo.ts';
+import type { AboutContent, Product, ProductCategory, Review, StoreSettings } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -126,7 +152,7 @@ function buildOrderHtmlEmail(order: NotifyOrderPayload, storeName: string): stri
 
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:580px;margin:0 auto;color:#111;padding:24px;border:1px solid #e5e5e5;border-radius:8px;">
-      <p style="margin:0;color:#16423C;font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">${escapeHtml(storeName)} · New Order</p>
+      <p style="margin:0;color:#C84C18;font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">${escapeHtml(storeName)} · New Order</p>
       <h1 style="margin:6px 0 18px;font-size:24px;">Order #${escapeHtml(order.id)}</h1>
 
       <table style="width:100%;font-size:13px;background:#fafafa;padding:12px;border-radius:6px;margin-bottom:18px;">
@@ -150,7 +176,7 @@ function buildOrderHtmlEmail(order: NotifyOrderPayload, storeName: string): stri
 
       <div style="margin-top:16px;font-size:13px;text-align:right;">
         <p style="margin:4px 0;color:#555;">Subtotal: ${formatBDT(order.subtotal)}</p>
-        ${order.discount > 0 ? `<p style="margin:4px 0;color:#16423C;">Discount: -${formatBDT(order.discount)}</p>` : ''}
+        ${order.discount > 0 ? `<p style="margin:4px 0;color:#C84C18;">Discount: -${formatBDT(order.discount)}</p>` : ''}
         <p style="margin:4px 0;color:#555;">Delivery: ${order.deliveryFee === 0 ? 'Free' : formatBDT(order.deliveryFee)}</p>
         <p style="margin:10px 0 0;font-size:16px;font-weight:700;">Total: ${formatBDT(order.total)}</p>
       </div>
@@ -337,6 +363,501 @@ function sanitizeClientIp(req: express.Request): string | undefined {
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  // Baseline security headers & cache/indexing safeguards for private API routes
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.path.startsWith('/api/orders/') || req.path.startsWith('/api/meta-capi')) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    next();
+  });
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    if (process.env.CANONICAL_SITE_URL) {
+      return normalizeCanonicalOrigin(process.env.CANONICAL_SITE_URL);
+    }
+    const proto =
+      (typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : req.protocol) || 'https';
+    const host = req.headers['x-forwarded-host'] || req.headers.host || 'erisbd.store';
+    return normalizeCanonicalOrigin(`${proto}://${Array.isArray(host) ? host[0] : host}`);
+  };
+
+  const fetchPublicCatalogForSeo = async (fallbackOrigin: string) => {
+    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+      .trim()
+      .replace(/\/+$/, '');
+    const supabaseKey = (
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      ''
+    ).trim();
+    let origin = fallbackOrigin;
+    let dbReachable = false;
+    let products: Product[] = [];
+    let reviews: Review[] = [];
+    let about: AboutContent | null = null;
+    let settings: StoreSettings = {
+      storeName: 'Erisbd.store',
+      announcementEnabled: true,
+      announcementText: '',
+      heroEyebrow: '',
+      heroHeadline: '',
+      heroSubheadline: '',
+      heroCtaLabel: '',
+      heroSlideIntervalSec: 10,
+      heroSlides: [],
+      whatsappNumber: '8801540663054',
+      supportPhone: '+880 1540-663054',
+      supportEmail: 'joyrahmanr@gmail.com',
+      showroomAddress: 'Sylhet 3100, Bangladesh',
+      dhakaDeliveryFee: 60,
+      outsideDhakaDeliveryFee: 130,
+      freeDeliveryThreshold: 3500,
+      bkashNumber: '',
+      nagadNumber: '',
+      adminPin: '',
+      hiddenCategories: [],
+    };
+    if (!supabaseUrl || !supabaseKey) {
+      return { origin, dbReachable, products, reviews, about, settings };
+    }
+    try {
+      const headers = { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` };
+      const [prodRes, setRes, revRes, aboutRes] = await Promise.all([
+        fetch(`${supabaseUrl}/rest/v1/products?select=*&order=created_at.desc`, { headers }),
+        fetch(`${supabaseUrl}/rest/v1/store_settings?select=*&id=eq.1`, { headers }),
+        fetch(`${supabaseUrl}/rest/v1/reviews?select=product_id,rating`, { headers }),
+        fetch(`${supabaseUrl}/rest/v1/about_content?select=*&id=eq.1`, { headers }),
+      ]);
+      if (prodRes.ok) {
+        dbReachable = true;
+        const rows = (await prodRes.json()) as Array<Record<string, unknown>>;
+        products = rows
+          .filter((r) => r && r.id && r.title)
+          .map((r) => ({
+            id: String(r.id),
+            sku: String(r.sku ?? ''),
+            title: String(r.title),
+            subtitle: String(r.subtitle ?? ''),
+            category: String(r.category ?? 'Lifestyle Product') as ProductCategory,
+            price: Number(r.price) || 0,
+            compareAtPrice: r.compare_at_price != null ? Number(r.compare_at_price) : undefined,
+            stock: Number(r.stock) || 0,
+            allowBackorders: Boolean(r.allow_backorders),
+            isPreOrder: Boolean(r.is_preorder) || r.category === 'Pre-Order Products',
+            origin: String(r.origin ?? ''),
+            fabric: String(r.fabric ?? ''),
+            description: String(r.description ?? ''),
+            careInstructions: [],
+            highlights: [],
+            specs: [],
+            variants: [],
+            colors: Array.isArray(r.color_options) ? (r.color_options as Product['colors']) : [],
+            images: Array.isArray(r.images) ? (r.images as Product['images']) : [],
+            featured: Boolean(r.featured),
+            seoTitle: typeof r.seo_title === 'string' ? r.seo_title : undefined,
+            seoDescription: typeof r.seo_description === 'string' ? r.seo_description : undefined,
+            seoSlug: typeof r.seo_slug === 'string' ? r.seo_slug : undefined,
+            imageAlt: typeof r.image_alt === 'string' ? r.image_alt : undefined,
+            canonicalUrl: typeof r.canonical_url === 'string' ? r.canonical_url : undefined,
+            isIndexable: r.is_indexable === false ? false : true,
+            updatedAt: typeof r.updated_at === 'string' ? r.updated_at : undefined,
+            createdAt: String(r.created_at ?? ''),
+          }));
+      }
+      if (setRes.ok) {
+        const rows = (await setRes.json()) as Array<Record<string, unknown>>;
+        const r = rows[0];
+        if (r) {
+          settings = {
+            ...settings,
+            storeName: String(r.store_name || settings.storeName),
+            supportPhone: String(r.support_phone || settings.supportPhone),
+            supportEmail: String(r.support_email || settings.supportEmail),
+            showroomAddress: String(r.showroom_address || settings.showroomAddress),
+            hiddenCategories: Array.isArray(r.hidden_categories)
+              ? (r.hidden_categories as ProductCategory[])
+              : [],
+            seoMeta:
+              r.seo_meta && typeof r.seo_meta === 'object'
+                ? (r.seo_meta as StoreSettings['seoMeta'])
+                : undefined,
+          };
+          if (settings.seoMeta?.canonicalOrigin) {
+            origin = normalizeCanonicalOrigin(settings.seoMeta.canonicalOrigin);
+          }
+        }
+      }
+      if (revRes.ok) {
+        const rows = (await revRes.json()) as Array<{ product_id?: string; rating?: number }>;
+        reviews = rows
+          .filter((r) => r.product_id && r.rating)
+          .map((r, i) => ({
+            id: `r-${i}`,
+            productId: String(r.product_id),
+            author: '',
+            city: '',
+            rating: Number(r.rating) || 5,
+            comment: '',
+            createdAt: '',
+            verified: true,
+          }));
+      }
+      if (aboutRes.ok) {
+        const rows = (await aboutRes.json()) as Array<{
+          published?: boolean;
+          headline?: string;
+          subheadline?: string;
+          sections?: AboutContent['sections'];
+          updated_at?: string;
+        }>;
+        if (rows[0]) {
+          about = {
+            published: rows[0].published !== false,
+            headline: rows[0].headline || `About ${settings.storeName}`,
+            subheadline: rows[0].subheadline || '',
+            sections: Array.isArray(rows[0].sections) ? rows[0].sections : [],
+            updatedAt: rows[0].updated_at,
+          };
+        }
+      }
+    } catch {
+      dbReachable = false;
+    }
+    return { origin, dbReachable, products, reviews, about, settings };
+  };
+
+  const renderSeoHtml = async (
+    req: express.Request,
+    rawHtml: string
+  ): Promise<{ html: string; status: number; noStore?: boolean; noIndexHeader?: boolean }> => {
+    const rawUrl = req.originalUrl || req.path || '/';
+    const pathname = rawUrl.split('?')[0].split('#')[0] || '/';
+    const fallbackOrigin = resolveRequestOrigin(req);
+
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      return {
+        status: 200,
+        noStore: true,
+        noIndexHeader: true,
+        html: injectSeoIntoHtml(rawHtml, {
+          title: 'Store Admin | Erisbd.store',
+          description: 'Private store administration panel.',
+          canonicalUrl: `${fallbackOrigin}/admin`,
+          robots: 'noindex, nofollow',
+          siteName: 'Erisbd.store',
+        }),
+      };
+    }
+
+    const { origin, dbReachable, products, reviews, about, settings } =
+      await fetchPublicCatalogForSeo(fallbackOrigin);
+    const hiddenSet = new Set(settings.hiddenCategories ?? []);
+    const gscCode =
+      settings.seoMeta?.gscVerificationCode?.trim() ||
+      process.env.GOOGLE_SITE_VERIFICATION?.trim() ||
+      undefined;
+
+    const prodMatch = pathname.match(/^\/product\/(?:[^/?#]*--)?([^/?#]+)\/?$/i);
+    const prodId = prodMatch ? decodeURIComponent(prodMatch[1]) : null;
+    const customSlug = !prodId ? extractCustomProductSlugFromPath(pathname) : null;
+
+    if (prodId || customSlug) {
+      const matched = prodId
+        ? products.find((p) => p.id === prodId)
+        : products.find(
+            (p) =>
+              slugifySeo(p.seoSlug || p.title) === slugifySeo(customSlug || '') ||
+              p.id === customSlug
+          );
+      if (matched && !hiddenSet.has(matched.category)) {
+        const canonicalUrl = resolveProductCanonicalUrl(matched, origin);
+        const firstImg = matched.images?.find((i) => !i.isSpecCard && i.url);
+        const ogImage = firstImg ? toAbsoluteUrl(firstImg.url, origin) : undefined;
+        const related = products.filter(
+          (p) =>
+            p.id !== matched.id && !hiddenSet.has(p.category) && p.category === matched.category
+        );
+        return {
+          status: 200,
+          html: injectSeoIntoHtml(rawHtml, {
+            title: generateDefaultProductSeoTitle(matched, settings.storeName),
+            description: generateDefaultProductSeoDescription(matched, settings.storeName),
+            canonicalUrl,
+            robots: matched.isIndexable === false ? 'noindex, follow' : 'index, follow',
+            ogType: 'product',
+            ogImage,
+            siteName: settings.storeName,
+            gscVerificationCode: gscCode,
+            jsonLdBlocks: [
+              buildProductJsonLd({ product: matched, reviews, storeName: settings.storeName, origin }),
+              buildBreadcrumbJsonLd([
+                { name: 'Home', url: `${origin}/` },
+                { name: matched.category, url: `${origin}${buildCategoryPath(matched.category)}` },
+                { name: matched.title, url: canonicalUrl },
+              ]),
+            ],
+            fallbackHtml: buildProductFallbackHtml({
+              product: matched,
+              storeName: settings.storeName,
+              origin,
+              related,
+            }),
+          }),
+        };
+      }
+      if (dbReachable) {
+        return {
+          status: 404,
+          noStore: true,
+          html: injectSeoIntoHtml(rawHtml, {
+            title: `Product Not Found | ${settings.storeName}`,
+            description: `The product you are looking for is no longer available at ${settings.storeName}.`,
+            canonicalUrl: `${origin}${pathname}`,
+            robots: 'noindex, nofollow',
+            siteName: settings.storeName,
+            fallbackHtml: `<main style="max-width:720px;margin:48px auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Product Not Found</h1><p>This product may have been removed or is no longer available.</p><p><a href="${origin}/">Browse all products</a></p></main>`,
+          }),
+        };
+      }
+    }
+
+    const catSlug = extractCategorySlugFromPath(pathname);
+    if (catSlug) {
+      const category = slugToCategory(catSlug);
+      if (category && !hiddenSet.has(category)) {
+        const catMeta = settings.seoMeta?.categories?.[category];
+        const catProducts = products.filter((p) => {
+          if (hiddenSet.has(p.category)) return false;
+          const isPre = Boolean(p.isPreOrder) || p.category === 'Pre-Order Products';
+          if (category === 'Pre-Order Products') return isPre;
+          if (category === 'Trending Product')
+            return Boolean(p.featured) || p.category === 'Trending Product';
+          return !isPre && p.category === category;
+        });
+        const description =
+          catMeta?.seoDescription?.trim() || CATEGORY_DEFAULT_DESCRIPTIONS[category];
+        const title =
+          catMeta?.seoTitle?.trim() ||
+          `${category} — Shop Online in Bangladesh | ${settings.storeName}`;
+        const canonicalUrl = `${origin}${buildCategoryPath(category)}`;
+        const allowIndex = catMeta?.isIndexable !== false && catProducts.length > 0;
+        return {
+          status: 200,
+          html: injectSeoIntoHtml(rawHtml, {
+            title,
+            description,
+            canonicalUrl,
+            robots: allowIndex ? 'index, follow' : 'noindex, follow',
+            ogType: 'website',
+            siteName: settings.storeName,
+            gscVerificationCode: gscCode,
+            jsonLdBlocks: [
+              buildCollectionPageJsonLd({ category, description, products: catProducts, origin }),
+              buildBreadcrumbJsonLd([
+                { name: 'Home', url: `${origin}/` },
+                { name: category, url: canonicalUrl },
+              ]),
+            ],
+            fallbackHtml: buildCategoryFallbackHtml({
+              category,
+              description,
+              products: catProducts,
+              storeName: settings.storeName,
+              origin,
+            }),
+          }),
+        };
+      }
+      if (dbReachable) {
+        return {
+          status: 404,
+          noStore: true,
+          html: injectSeoIntoHtml(rawHtml, {
+            title: `Category Not Found | ${settings.storeName}`,
+            description: `Browse available collections at ${settings.storeName}.`,
+            canonicalUrl: `${origin}${pathname}`,
+            robots: 'noindex, nofollow',
+            siteName: settings.storeName,
+            fallbackHtml: `<main style="max-width:720px;margin:48px auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Category Not Found</h1><p><a href="${origin}/">Return to storefront</a></p></main>`,
+          }),
+        };
+      }
+    }
+
+    if (pathname === '/about' || pathname === '/about/') {
+      const aboutData: AboutContent = about ?? {
+        published: true,
+        headline: `About ${settings.storeName}`,
+        subheadline: `Curated bags, lifestyle goods, gadgets, and toys delivered across all 64 districts of Bangladesh.`,
+        sections: [],
+      };
+      return {
+        status: 200,
+        html: injectSeoIntoHtml(rawHtml, {
+          title: `About Us | ${settings.storeName}`,
+          description: (aboutData.subheadline || aboutData.headline).slice(0, 158),
+          canonicalUrl: `${origin}/about`,
+          robots: aboutData.published ? 'index, follow' : 'noindex, follow',
+          ogType: 'website',
+          siteName: settings.storeName,
+          gscVerificationCode: gscCode,
+          jsonLdBlocks: [
+            buildOrganizationJsonLd(settings, origin),
+            buildBreadcrumbJsonLd([
+              { name: 'Home', url: `${origin}/` },
+              { name: 'About Us', url: `${origin}/about` },
+            ]),
+          ],
+          fallbackHtml: buildAboutFallbackHtml({ about: aboutData, storeName: settings.storeName, origin }),
+        }),
+      };
+    }
+
+    return {
+      status: 200,
+      html: injectSeoIntoHtml(rawHtml, {
+        title: `${settings.storeName} — Bags, Lifestyle, Gadgets & Toys, Bangladesh`,
+        description:
+          'Shop curated bags, lifestyle products, electronic gadgets, pre-orders, and toys at Erisbd.store with Cash on Delivery across all 64 districts of Bangladesh.',
+        canonicalUrl: `${origin}/`,
+        robots: 'index, follow',
+        ogType: 'website',
+        siteName: settings.storeName,
+        gscVerificationCode: gscCode,
+        jsonLdBlocks: [
+          buildOrganizationJsonLd(settings, origin),
+          buildWebSiteJsonLd(settings, origin),
+        ],
+      }),
+    };
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    res
+      .status(200)
+      .set('Cache-Control', 'public, max-age=3600')
+      .type('text/plain')
+      .send(buildRobotsTxt(origin));
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    const { origin, products, about, settings } = await fetchPublicCatalogForSeo(
+      resolveRequestOrigin(req)
+    );
+    const xml = buildSitemapXml({
+      origin,
+      products,
+      hiddenCategories: settings.hiddenCategories,
+      aboutPublished: about?.published !== false,
+      aboutUpdatedAt: about?.updatedAt,
+      categoryMeta: settings.seoMeta?.categories,
+    });
+    res
+      .status(200)
+      .set('Cache-Control', 'public, max-age=300')
+      .type('application/xml')
+      .send(xml);
+  });
+
+  app.get('/api/google-feed', async (req, res) => {
+    const { origin, dbReachable, products, settings } = await fetchPublicCatalogForSeo(
+      resolveRequestOrigin(req)
+    );
+    if (!dbReachable && products.length === 0) {
+      res
+        .status(503)
+        .set('Cache-Control', 'no-store')
+        .type('application/xml')
+        .send(
+          `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:g="http://base.google.com/ns/1.0"><channel><title>${escapeXml(settings.storeName)} Google Product Feed</title><link>${escapeXml(origin)}</link><description>Supabase not configured</description></channel></rss>`
+        );
+      return;
+    }
+    const hiddenSet = new Set(settings.hiddenCategories ?? []);
+    const itemsXml = products
+      .filter(
+        (p) =>
+          p.id &&
+          p.title &&
+          p.isIndexable !== false &&
+          !hiddenSet.has(p.category) &&
+          Number(p.price) > 0
+      )
+      .map((p) => {
+        const title = p.title.trim().slice(0, 150);
+        const description = (p.description || p.subtitle || title).trim().slice(0, 5000);
+        const id = (p.sku || p.id).trim().slice(0, 50);
+        const link = resolveProductCanonicalUrl(p, origin);
+        const price = Number(p.price) || 0;
+        const compareAt = p.compareAtPrice ?? 0;
+        const hasSale = Number.isFinite(compareAt) && compareAt > price;
+        const isPreOrder = Boolean(p.isPreOrder) || p.category === 'Pre-Order Products';
+        const availability = isPreOrder
+          ? 'preorder'
+          : Number(p.stock) > 0 || p.allowBackorders
+          ? 'in stock'
+          : 'out of stock';
+        const validImages = (p.images ?? [])
+          .filter((img) => !img.isSpecCard && img.url)
+          .map((img) => toAbsoluteUrl(img.url, origin))
+          .filter((u): u is string => Boolean(u));
+        if (validImages.length === 0) return '';
+        const colorText = (p.colors ?? [])
+          .map((c) => (c.name || '').trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join('/');
+        return [
+          '    <item>',
+          `      <g:id>${escapeXml(id)}</g:id>`,
+          `      <g:title>${escapeXml(title)}</g:title>`,
+          `      <g:description>${escapeXml(description)}</g:description>`,
+          `      <g:link>${escapeXml(link)}</g:link>`,
+          `      <g:image_link>${escapeXml(validImages[0])}</g:image_link>`,
+          ...validImages
+            .slice(1, 10)
+            .map((u) => `      <g:additional_image_link>${escapeXml(u)}</g:additional_image_link>`),
+          `      <g:availability>${availability}</g:availability>`,
+          '      <g:condition>new</g:condition>',
+          `      <g:price>${(hasSale ? compareAt : price).toFixed(2)} BDT</g:price>`,
+          hasSale ? `      <g:sale_price>${price.toFixed(2)} BDT</g:sale_price>` : '',
+          `      <g:brand>${escapeXml(settings.storeName)}</g:brand>`,
+          `      <g:product_type>${escapeXml(p.category)}</g:product_type>`,
+          colorText ? `      <g:color>${escapeXml(colorText)}</g:color>` : '',
+          '    </item>',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    res
+      .status(200)
+      .set('Cache-Control', 'public, max-age=300')
+      .type('application/xml')
+      .send(
+        [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">',
+          '  <channel>',
+          `    <title>${escapeXml(settings.storeName)} Google Merchant Center Feed</title>`,
+          `    <link>${escapeXml(origin)}</link>`,
+          '    <description>Live BDT product feed for Google Merchant Center and Shopping</description>',
+          itemsXml,
+          '  </channel>',
+          '</rss>',
+        ].join('\n')
+      );
+  });
 
   app.get('/api/orders/notify-status', (_req, res) => {
     const emailProvider = isGmailSmtpConfigured()
@@ -693,21 +1214,43 @@ async function startServer() {
 
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', async (req, res) => {
       const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
+      if (!fs.existsSync(indexFile)) {
         res.status(404).send('Build output missing. Run npm run build.');
+        return;
       }
+      const rawHtml = fs.readFileSync(indexFile, 'utf8');
+      const rendered = await renderSeoHtml(req, rawHtml);
+      if (rendered.noStore) res.setHeader('Cache-Control', 'no-store');
+      else res.setHeader('Cache-Control', 'public, max-age=120');
+      if (rendered.noIndexHeader) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.status(rendered.status).type('text/html').send(rendered.html);
     });
   } else {
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+    app.use('*', async (req, res, next) => {
+      if (req.method !== 'GET' || req.originalUrl.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const indexPath = path.resolve(__dirname, 'index.html');
+        const template = fs.readFileSync(indexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const rendered = await renderSeoHtml(req, transformed);
+        if (rendered.noStore) res.setHeader('Cache-Control', 'no-store');
+        if (rendered.noIndexHeader) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        res.status(rendered.status).type('text/html').send(rendered.html);
+      } catch (err) {
+        next(err);
+      }
+    });
   }
 
   app.listen(PORT, '0.0.0.0', () => {

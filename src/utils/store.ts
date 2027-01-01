@@ -1,12 +1,163 @@
 import type {
   CartItem,
   Coupon,
+  HeroSlide,
   Order,
+  OrderStatus,
+  PaymentVerificationStatus,
   Product,
   ProductCategory,
   ProductImage,
+  ProductVariant,
   StoreSettings,
 } from '../types';
+
+export const PREORDER_ADVANCE_PER_UNIT = 200;
+
+export const REGULAR_ORDER_STATUSES: OrderStatus[] = [
+  'Pending',
+  'Confirmed',
+  'Shipped',
+  'Delivered',
+  'Cancelled',
+];
+
+export const PREORDER_ORDER_STATUSES: OrderStatus[] = [
+  'Pre-Order Pending Payment',
+  'Pre-Order Payment Submitted',
+  'Pre-Order Confirmed',
+  'Pre-Order Processing',
+  'Ready for Delivery',
+  'Completed',
+  'Cancelled',
+];
+
+export const ALL_ORDER_STATUSES: OrderStatus[] = [
+  'Pending',
+  'Confirmed',
+  'Shipped',
+  'Delivered',
+  'Pre-Order Pending Payment',
+  'Pre-Order Payment Submitted',
+  'Pre-Order Confirmed',
+  'Pre-Order Processing',
+  'Ready for Delivery',
+  'Completed',
+  'Cancelled',
+];
+
+export function isPreOrderStatus(status: OrderStatus): boolean {
+  return status.startsWith('Pre-Order') || status === 'Ready for Delivery' || status === 'Completed';
+}
+
+export function getPaymentVerificationLabel(status?: PaymentVerificationStatus): string {
+  switch (status) {
+    case 'pending':
+      return 'Pending Payment';
+    case 'submitted':
+      return 'Submitted — Awaiting Verification';
+    case 'verified':
+      return 'Verified';
+    case 'rejected':
+      return 'Rejected — Please Resubmit';
+    case 'info_requested':
+      return 'More Info Requested';
+    default:
+      return 'Not Required';
+  }
+}
+
+export interface PreOrderBreakdown {
+  hasPreOrder: boolean;
+  hasRegular: boolean;
+  isMixed: boolean;
+  preOrderUnits: number;
+  regularUnits: number;
+  preOrderSubtotal: number;
+  regularSubtotal: number;
+  subtotal: number;
+  advanceRequired: number;
+  remainingBalance: number;
+  total: number;
+}
+
+export function calculatePreOrderBreakdown(
+  items: Array<{ price: number; quantity: number; isPreOrder?: boolean }>,
+  discount = 0,
+  deliveryFee = 0
+): PreOrderBreakdown {
+  let preOrderUnits = 0;
+  let regularUnits = 0;
+  let preOrderSubtotal = 0;
+  let regularSubtotal = 0;
+  let rawAdvance = 0;
+
+  for (const item of items) {
+    const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+    const price = Math.max(0, Number(item.price) || 0);
+    const lineTotal = price * qty;
+    if (item.isPreOrder) {
+      preOrderUnits += qty;
+      preOrderSubtotal += lineTotal;
+      // ৳200 advance per pre-order unit (never exceeds the unit price if priced under ৳200)
+      rawAdvance += Math.min(price, PREORDER_ADVANCE_PER_UNIT) * qty;
+    } else {
+      regularUnits += qty;
+      regularSubtotal += lineTotal;
+    }
+  }
+
+  const subtotal = preOrderSubtotal + regularSubtotal;
+  const total = Math.max(0, subtotal - Math.max(0, discount) + Math.max(0, deliveryFee));
+  const advanceRequired = Math.min(total, Math.round(rawAdvance));
+  const remainingBalance = Math.max(0, total - advanceRequired);
+
+  return {
+    hasPreOrder: preOrderUnits > 0,
+    hasRegular: regularUnits > 0,
+    isMixed: preOrderUnits > 0 && regularUnits > 0,
+    preOrderUnits,
+    regularUnits,
+    preOrderSubtotal,
+    regularSubtotal,
+    subtotal,
+    advanceRequired,
+    remainingBalance,
+    total,
+  };
+}
+
+export type StockStatus = 'preorder' | 'in_stock' | 'low_stock' | 'out_of_stock';
+
+export function getProductStockStatus(
+  product: Pick<Product, 'stock' | 'lowStockThreshold' | 'allowBackorders' | 'isPreOrder' | 'category'>,
+  variant?: Pick<ProductVariant, 'stock'>
+): StockStatus {
+  if (product.isPreOrder || product.category === 'Pre-Order Products') {
+    return 'preorder';
+  }
+  const qty = Math.max(0, Number(variant ? variant.stock : product.stock) || 0);
+  const threshold = Math.max(1, Number(product.lowStockThreshold ?? 5));
+  if (qty <= 0) {
+    return product.allowBackorders ? 'low_stock' : 'out_of_stock';
+  }
+  if (qty <= threshold) {
+    return 'low_stock';
+  }
+  return 'in_stock';
+}
+
+export function isSafeDestinationUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
 export function formatBDT(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
@@ -255,6 +406,7 @@ export function generateOrderId(existingOrders: Order[]): string {
 const VALID_CATEGORIES: ProductCategory[] = [
   'Trending Product',
   'Combo Offer',
+  'Pre-Order Products',
   'T-Shirt',
   'Bags',
   'Jewelry',
@@ -265,6 +417,9 @@ const VALID_CATEGORIES: ProductCategory[] = [
 
 function normalizeCategory(raw: string): ProductCategory {
   const clean = raw.trim().toLowerCase();
+  if (clean.includes('pre-order') || clean.includes('preorder') || clean.includes('pre order')) {
+    return 'Pre-Order Products';
+  }
   if (clean.includes('combo') || clean.includes('bundle') || clean.includes('offer')) {
     return 'Combo Offer';
   }
@@ -674,6 +829,235 @@ export function downloadProductCSVTemplate(targetCategory?: ProductCategory): vo
   const a = document.createElement('a');
   a.href = url;
   a.download = `erisbd-${slug}-template.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// ---------------------------------------------------------------------------
+// Hero Trending Slider Bulk CSV Import & Template
+// ---------------------------------------------------------------------------
+
+export interface HeroSlideCSVRowPreview {
+  rowNumber: number;
+  valid: boolean;
+  error?: string;
+  slide?: HeroSlide;
+}
+
+export interface HeroSlideCSVResult {
+  validSlides: HeroSlide[];
+  rows: HeroSlideCSVRowPreview[];
+  errors: string[];
+  headerError?: string;
+}
+
+function parseActiveFlag(raw: string): boolean {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return true;
+  if (['false', '0', 'no', 'inactive', 'off', 'hidden', 'disabled'].includes(clean)) return false;
+  return true;
+}
+
+export function parseHeroSlidesCSV(
+  csvText: string,
+  existingSlides: HeroSlide[],
+  products: Product[],
+  mode: 'append' | 'replace'
+): HeroSlideCSVResult {
+  const rows = parseCSVRows(csvText.replace(/^\uFEFF/, ''));
+  if (rows.length < 2) {
+    return {
+      validSlides: [],
+      rows: [],
+      errors: ['CSV must include a header row and at least one slider row.'],
+      headerError: 'Empty or missing data rows.',
+    };
+  }
+
+  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const idx = (...candidates: string[]) => {
+    const exact = headers.findIndex((h) => candidates.includes(h));
+    if (exact !== -1) return exact;
+    return headers.findIndex((h) => candidates.some((c) => c.length >= 4 && h.includes(c)));
+  };
+
+  const col = {
+    sku: idx('sku', 'productsku', 'code'),
+    productId: idx('productid', 'itemid'),
+    title: idx('title', 'productname', 'name', 'headline'),
+    image: idx('imageurl', 'image', 'banner', 'photo'),
+    destinationUrl: idx('destinationurl', 'producturl', 'desturl', 'link', 'url'),
+    eyebrow: idx('eyebrow', 'label', 'tag'),
+    subtitle: idx('subtitle', 'description', 'desc'),
+    ctaLabel: idx('ctalabel', 'cta', 'button'),
+    category: idx('category', 'cat'),
+    displayOrder: idx('displayorder', 'sortorder', 'position', 'order'),
+    active: idx('active', 'status', 'enabled', 'visible'),
+  };
+
+  if (col.title === -1 && col.sku === -1 && col.productId === -1) {
+    return {
+      validSlides: [],
+      rows: [],
+      errors: [
+        'Missing required header. Include at least "title" (or "productName"), or "sku" / "productId". Download the sample CSV template to match format.',
+      ],
+      headerError: 'Invalid CSV headers.',
+    };
+  }
+
+  const seenKeys = new Set<string>();
+  if (mode === 'append') {
+    for (const s of existingSlides) {
+      if (s.sku) seenKeys.add(`sku:${s.sku.toLowerCase()}`);
+      if (s.productId) seenKeys.add(`id:${s.productId.toLowerCase()}`);
+      if (s.title) seenKeys.add(`title:${s.title.trim().toLowerCase()}`);
+    }
+  }
+
+  const previews: HeroSlideCSVRowPreview[] = [];
+  const validSlides: HeroSlide[] = [];
+  const errors: string[] = [];
+  const now = Date.now();
+
+  rows.slice(1).forEach((row, rIdx) => {
+    const rowNumber = rIdx + 2;
+    const rawSku = col.sku >= 0 ? (row[col.sku] ?? '').trim() : '';
+    const rawProductId = col.productId >= 0 ? (row[col.productId] ?? '').trim() : '';
+    const rawTitle = col.title >= 0 ? (row[col.title] ?? '').trim() : '';
+    const rawImage = col.image >= 0 ? (row[col.image] ?? '').trim() : '';
+    const rawDest = col.destinationUrl >= 0 ? (row[col.destinationUrl] ?? '').trim() : '';
+    const rawEyebrow = col.eyebrow >= 0 ? (row[col.eyebrow] ?? '').trim() : '';
+    const rawSubtitle = col.subtitle >= 0 ? (row[col.subtitle] ?? '').trim() : '';
+    const rawCta = col.ctaLabel >= 0 ? (row[col.ctaLabel] ?? '').trim() : '';
+    const rawCat = col.category >= 0 ? (row[col.category] ?? '').trim() : '';
+    const rawOrder = col.displayOrder >= 0 ? (row[col.displayOrder] ?? '').trim() : '';
+    const rawActive = col.active >= 0 ? (row[col.active] ?? '').trim() : '';
+
+    // Try matching existing product by productId or SKU
+    const matchedProduct =
+      (rawProductId && products.find((p) => p.id.toLowerCase() === rawProductId.toLowerCase())) ||
+      (rawSku && products.find((p) => p.sku.toLowerCase() === rawSku.toLowerCase())) ||
+      undefined;
+
+    const finalTitle = rawTitle || matchedProduct?.title || '';
+    const finalSku = rawSku || matchedProduct?.sku || '';
+    const finalImage =
+      rawImage || matchedProduct?.images.find((i) => !i.isSpecCard && i.url)?.url || '';
+
+    if (!finalTitle) {
+      const msg = `Row ${rowNumber}: Missing product/slide name (and no matching product found).`;
+      errors.push(msg);
+      previews.push({ rowNumber, valid: false, error: 'Missing title / matching product.' });
+      return;
+    }
+
+    if (rawImage && !isSafeDestinationUrl(rawImage)) {
+      const msg = `Row ${rowNumber}: Invalid image URL "${rawImage}". Use https://, http://, or a /path.`;
+      errors.push(msg);
+      previews.push({ rowNumber, valid: false, error: 'Invalid image URL protocol.' });
+      return;
+    }
+
+    if (rawDest && !isSafeDestinationUrl(rawDest)) {
+      const msg = `Row ${rowNumber}: Invalid destination URL "${rawDest}". Use https://, http://, or a /path.`;
+      errors.push(msg);
+      previews.push({ rowNumber, valid: false, error: 'Invalid destination URL.' });
+      return;
+    }
+
+    const parsedOrder = rawOrder ? Number(rawOrder) : NaN;
+    if (rawOrder && (!Number.isFinite(parsedOrder) || parsedOrder < 0)) {
+      const msg = `Row ${rowNumber}: Display order "${rawOrder}" must be a non-negative number.`;
+      errors.push(msg);
+      previews.push({ rowNumber, valid: false, error: 'Display order must be a number >= 0.' });
+      return;
+    }
+
+    const dedupeKeys = [
+      finalSku ? `sku:${finalSku.toLowerCase()}` : '',
+      matchedProduct?.id ? `id:${matchedProduct.id.toLowerCase()}` : '',
+      `title:${finalTitle.toLowerCase()}`,
+    ].filter(Boolean);
+
+    if (dedupeKeys.some((k) => seenKeys.has(k))) {
+      const msg = `Row ${rowNumber}: Duplicate slider entry skipped ("${finalTitle}").`;
+      errors.push(msg);
+      previews.push({ rowNumber, valid: false, error: 'Duplicate entry.' });
+      return;
+    }
+    dedupeKeys.forEach((k) => seenKeys.add(k));
+
+    const slide: HeroSlide = {
+      id: `slide-csv-${now}-${rIdx}`,
+      image: finalImage,
+      eyebrow: rawEyebrow || (matchedProduct ? `Trending · ${matchedProduct.category}` : 'Trending'),
+      title: finalTitle,
+      subtitle: rawSubtitle || matchedProduct?.subtitle || 'Available across Bangladesh.',
+      ctaLabel: rawCta || 'Shop Now',
+      category: rawCat ? normalizeCategory(rawCat) : matchedProduct?.category,
+      productId: matchedProduct?.id || (rawProductId || undefined),
+      sku: finalSku || undefined,
+      destinationUrl: rawDest || undefined,
+      displayOrder: Number.isFinite(parsedOrder) ? Math.round(parsedOrder) : rIdx + 1,
+      active: parseActiveFlag(rawActive),
+    };
+
+    validSlides.push(slide);
+    previews.push({ rowNumber, valid: true, slide });
+  });
+
+  return { validSlides, rows: previews, errors };
+}
+
+export function downloadHeroSlidesCSVTemplate(): void {
+  const headers = [
+    'sku',
+    'productName',
+    'imageUrl',
+    'destinationUrl',
+    'eyebrow',
+    'subtitle',
+    'ctaLabel',
+    'category',
+    'displayOrder',
+    'active',
+  ];
+  const samples = [
+    [
+      'ER-BAG-101',
+      'Charcoal Canvas Commuter Backpack',
+      'https://example.com/images/backpack.jpg',
+      '/product/charcoal-canvas-commuter-backpack--prod-bag-01',
+      'Trending · Bags',
+      'Water-resistant daily carry backpack',
+      'Shop Now',
+      'Bags',
+      '1',
+      'active',
+    ],
+    [
+      'ER-PRE-201',
+      'Limited Edition Smart Desk Lamp',
+      'https://example.com/images/desk-lamp.jpg',
+      '/product/limited-edition-smart-desk-lamp--prod-pre-01',
+      'Pre-Order · ৳200 Advance',
+      'Reserve now with ৳200 bKash advance',
+      'Pre-Order Now',
+      'Pre-Order Products',
+      '2',
+      'active',
+    ],
+  ];
+  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const csv = [headers.join(','), ...samples.map((r) => r.map(esc).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'erisbd-hero-slider-template.csv';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

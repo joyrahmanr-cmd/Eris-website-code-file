@@ -6,7 +6,9 @@ import {
   buildWhatsAppUrl,
   calculateCouponDiscount,
   calculateDeliveryFee,
+  calculatePreOrderBreakdown,
   formatBDT,
+  getPaymentVerificationLabel,
   isValidBDPhone,
   normalizeBDPhone,
 } from '../utils/store';
@@ -20,6 +22,11 @@ interface CheckoutModalProps {
   settings: StoreSettings;
   gmailConnected?: boolean;
   onSendOrderViaGmail?: (order: Order) => Promise<{ ok: boolean; error?: string }>;
+  onSubmitBkashTrxId?: (
+    orderId: string,
+    phone: string,
+    trxId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
   onPlaceOrder: (payload: {
     customerName: string;
@@ -35,6 +42,9 @@ interface CheckoutModalProps {
     deliveryFee: number;
     subtotal: number;
     total: number;
+    isPreOrder: boolean;
+    advanceRequired: number;
+    remainingBalance: number;
     items: CartItem[];
   }) => Order;
 }
@@ -48,6 +58,7 @@ export function CheckoutModal({
   settings,
   gmailConnected = false,
   onSendOrderViaGmail,
+  onSubmitBkashTrxId,
   onClose,
   onPlaceOrder,
 }: CheckoutModalProps) {
@@ -64,6 +75,9 @@ export function CheckoutModal({
   const [couponError, setCouponError] = useState('');
   const [error, setError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [receiptTrxInput, setReceiptTrxInput] = useState('');
+  const [receiptTrxMsg, setReceiptTrxMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [submittingReceiptTrx, setSubmittingReceiptTrx] = useState(false);
   const [confirmGmailSend, setConfirmGmailSend] = useState(false);
   const [sendingGmail, setSendingGmail] = useState(false);
 
@@ -72,13 +86,23 @@ export function CheckoutModal({
     [division]
   );
 
+  const hasPreOrderInItems = useMemo(
+    () => items.some((i) => Boolean(i.isPreOrder)),
+    [items]
+  );
+
   useEffect(() => {
     if (open) {
       setAppliedCoupon(initialCoupon);
       setCouponError('');
       setCouponCodeInput('');
+      setReceiptTrxInput('');
+      setReceiptTrxMsg(null);
+      if (hasPreOrderInItems) {
+        setPaymentMethod('bKash');
+      }
     }
-  }, [open, initialCoupon]);
+  }, [open, initialCoupon, hasPreOrderInItems]);
 
   if (!open) return null;
 
@@ -87,7 +111,8 @@ export function CheckoutModal({
   const discount = calculateCouponDiscount(subtotal, activeCoupon);
   const deliveryZone = getDeliveryZone(district);
   const deliveryFee = calculateDeliveryFee(subtotal, deliveryZone, settings);
-  const total = Math.max(0, subtotal - discount + deliveryFee);
+  const breakdown = calculatePreOrderBreakdown(items, discount, deliveryFee);
+  const total = breakdown.total;
 
   const handleDivisionChange = (newDiv: string) => {
     setDivision(newDiv);
@@ -128,8 +153,26 @@ export function CheckoutModal({
       setError('Please provide your full street/house address for delivery.');
       return;
     }
-    if ((paymentMethod === 'bKash' || paymentMethod === 'Nagad') && trxId.trim().length < 6) {
+    const overStockItem = items.find(
+      (i) => !i.isPreOrder && !i.allowBackorders && i.quantity > i.maxStock
+    );
+    if (overStockItem) {
+      setError(
+        `"${overStockItem.title}" only has ${overStockItem.maxStock} left in stock. Please adjust quantity.`
+      );
+      return;
+    }
+
+    if (
+      !breakdown.hasPreOrder &&
+      (paymentMethod === 'bKash' || paymentMethod === 'Nagad') &&
+      trxId.trim().length < 6
+    ) {
       setError(`Please enter your ${paymentMethod} Transaction ID (TrxID).`);
+      return;
+    }
+    if (breakdown.hasPreOrder && trxId.trim() && trxId.trim().length < 6) {
+      setError('bKash Transaction ID must be at least 6 characters (or leave blank to submit after paying).');
       return;
     }
 
@@ -139,14 +182,17 @@ export function CheckoutModal({
       division,
       district,
       address: address.trim(),
-      paymentMethod,
-      trxId: trxId.trim() || undefined,
+      paymentMethod: breakdown.hasPreOrder ? 'bKash' : paymentMethod,
+      trxId: trxId.trim() ? trxId.trim().toUpperCase() : undefined,
       note: note.trim() || undefined,
       couponCode: activeCoupon && discount > 0 ? activeCoupon.code : undefined,
       discount,
       deliveryFee,
       subtotal,
       total,
+      isPreOrder: breakdown.hasPreOrder,
+      advanceRequired: breakdown.advanceRequired,
+      remainingBalance: breakdown.remainingBalance,
       items,
     });
     setConfirmedOrder(order);
@@ -181,7 +227,7 @@ export function CheckoutModal({
           {confirmedOrder ? (
             <div id="printable-invoice" className="p-6 sm:p-10">
               <div className="flex flex-col items-center text-center">
-                <CheckCircle2 className="h-12 w-12 text-[#16423C]" />
+                <CheckCircle2 className="h-12 w-12 text-[#C84C18]" />
                 <p className="mt-3 font-mono text-xs uppercase tracking-wider text-neutral-500">
                   Order #{confirmedOrder.id} Confirmed
                 </p>
@@ -216,6 +262,16 @@ export function CheckoutModal({
                       TrxID: {confirmedOrder.trxId}
                     </p>
                   )}
+                  <p className="mt-1 text-xs font-medium text-[#C84C18]">
+                    Order Status: {confirmedOrder.status}
+                  </p>
+                  {(confirmedOrder.isPreOrder ||
+                    (confirmedOrder.paymentVerificationStatus &&
+                      confirmedOrder.paymentVerificationStatus !== 'not_required')) && (
+                    <p className="mt-0.5 text-[11px] font-medium text-neutral-600">
+                      Payment: {getPaymentVerificationLabel(confirmedOrder.paymentVerificationStatus)}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -229,7 +285,10 @@ export function CheckoutModal({
                       <p className="font-medium text-neutral-900">
                         {item.title} × {item.quantity}
                       </p>
-                      <p className="text-xs text-neutral-500">{item.variantLabel}</p>
+                      <p className="text-xs text-neutral-500">
+                        {item.variantLabel}
+                        {item.isPreOrder ? ' · Pre-Order' : ''}
+                      </p>
                     </div>
                     <span className="font-medium tabular-nums text-neutral-900">
                       {formatBDT(item.price * item.quantity)}
@@ -244,7 +303,7 @@ export function CheckoutModal({
                   <dd>{formatBDT(confirmedOrder.subtotal)}</dd>
                 </div>
                 {confirmedOrder.discount > 0 && (
-                  <div className="flex justify-between text-[#16423C]">
+                  <div className="flex justify-between text-[#C84C18]">
                     <dt>Discount ({confirmedOrder.couponCode})</dt>
                     <dd>-{formatBDT(confirmedOrder.discount)}</dd>
                   </div>
@@ -254,10 +313,111 @@ export function CheckoutModal({
                   <dd>{confirmedOrder.deliveryFee === 0 ? 'Free' : formatBDT(confirmedOrder.deliveryFee)}</dd>
                 </div>
                 <div className="flex justify-between border-t border-neutral-200 pt-2 text-base font-semibold text-neutral-950">
-                  <dt>Total Payable</dt>
+                  <dt>Total Order Value</dt>
                   <dd>{formatBDT(confirmedOrder.total)}</dd>
                 </div>
+                {(confirmedOrder.advanceRequired ?? 0) > 0 && (
+                  <>
+                    <div className="flex justify-between text-sm font-semibold text-[#C84C18]">
+                      <dt>Advance Payment (bKash)</dt>
+                      <dd>{formatBDT(confirmedOrder.advanceRequired ?? 0)}</dd>
+                    </div>
+                    <div className="flex justify-between text-sm font-medium text-neutral-800">
+                      <dt>Remaining Balance on Delivery</dt>
+                      <dd>{formatBDT(confirmedOrder.remainingBalance ?? 0)}</dd>
+                    </div>
+                  </>
+                )}
               </dl>
+
+              {(() => {
+                const liveOrd = orders.find((o) => o.id === confirmedOrder.id) ?? confirmedOrder;
+                const needsTrx =
+                  (liveOrd.isPreOrder || liveOrd.paymentMethod === 'bKash') &&
+                  liveOrd.paymentVerificationStatus !== 'verified' &&
+                  liveOrd.paymentVerificationStatus !== 'submitted';
+                if (!needsTrx) return null;
+                return (
+                  <div className="mt-4 rounded-md border border-[#E2136E]/25 bg-[#FFF5F9] p-4 text-xs text-neutral-800">
+                    <p className="font-semibold text-[#C2105E]">
+                      Submit bKash Transaction ID to confirm payment
+                    </p>
+                    <p className="mt-1 text-neutral-600">
+                      Send{' '}
+                      <strong>
+                        {formatBDT(
+                          (liveOrd.advanceRequired ?? 0) > 0
+                            ? liveOrd.advanceRequired ?? 0
+                            : liveOrd.total
+                        )}
+                      </strong>{' '}
+                      to bKash:{' '}
+                      <span className="font-mono font-semibold text-neutral-950">
+                        {settings.bkashNumber || 'Contact support for bKash number'}
+                      </span>
+                    </p>
+                    <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                      <input
+                        type="text"
+                        value={receiptTrxInput}
+                        onChange={(e) => {
+                          setReceiptTrxInput(e.target.value);
+                          setReceiptTrxMsg(null);
+                        }}
+                        placeholder="Enter bKash TrxID"
+                        className="h-9 flex-1 rounded border border-neutral-300 bg-white px-3 font-mono text-xs text-neutral-950"
+                      />
+                      <button
+                        type="button"
+                        disabled={submittingReceiptTrx || !onSubmitBkashTrxId}
+                        onClick={async () => {
+                          if (!onSubmitBkashTrxId) return;
+                          if (receiptTrxInput.trim().length < 6) {
+                            setReceiptTrxMsg({ ok: false, text: 'Enter a valid TrxID (at least 6 characters).' });
+                            return;
+                          }
+                          setSubmittingReceiptTrx(true);
+                          const res = await onSubmitBkashTrxId(
+                            liveOrd.id,
+                            liveOrd.phone,
+                            receiptTrxInput.trim()
+                          );
+                          setSubmittingReceiptTrx(false);
+                          if (res.ok) {
+                            setConfirmedOrder({
+                              ...liveOrd,
+                              trxId: receiptTrxInput.trim().toUpperCase(),
+                              paymentVerificationStatus: 'submitted',
+                              status: liveOrd.isPreOrder
+                                ? 'Pre-Order Payment Submitted'
+                                : liveOrd.status,
+                            });
+                            setReceiptTrxInput('');
+                            setReceiptTrxMsg({
+                              ok: true,
+                              text: 'Transaction ID submitted! Our team will verify and confirm shortly.',
+                            });
+                          } else {
+                            setReceiptTrxMsg({ ok: false, text: res.error || 'Could not submit TrxID.' });
+                          }
+                        }}
+                        className="h-9 shrink-0 rounded bg-[#C2105E] px-4 text-xs font-semibold text-white hover:bg-[#9E0D4B] disabled:opacity-60"
+                      >
+                        {submittingReceiptTrx ? 'Submitting...' : 'Submit TrxID'}
+                      </button>
+                    </div>
+                    {receiptTrxMsg && (
+                      <p
+                        className={`mt-2 text-xs font-medium ${
+                          receiptTrxMsg.ok ? 'text-[#15803D]' : 'text-red-700'
+                        }`}
+                      >
+                        {receiptTrxMsg.text}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {(() => {
@@ -289,7 +449,7 @@ export function CheckoutModal({
               return (
                 <>
                   {status && (status.emailSent || status.whatsappSent) && (
-                    <p className="mt-4 text-center text-xs text-[#16423C]">
+                    <p className="mt-4 text-center text-xs text-[#C84C18]">
                       Store owner notified via{' '}
                       {[
                         status.whatsappSent ? 'WhatsApp' : null,
@@ -324,7 +484,7 @@ export function CheckoutModal({
                             setSendingGmail(false);
                             setConfirmGmailSend(false);
                           }}
-                          className="h-8 rounded bg-[#16423C] px-3 font-medium text-white hover:bg-[#0F2F2B] disabled:opacity-60"
+                          className="h-8 rounded bg-[#C84C18] px-3 font-medium text-white hover:bg-[#AE4012] disabled:opacity-60"
                         >
                           {sendingGmail ? 'Sending…' : 'Confirm & Send'}
                         </button>
@@ -374,7 +534,7 @@ export function CheckoutModal({
                     <button
                       type="button"
                       onClick={resetAndClose}
-                      className="h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B]"
+                      className="h-10 rounded-md bg-[#C84C18] px-5 text-sm font-medium text-white hover:bg-[#AE4012]"
                     >
                       Done
                     </button>
@@ -387,7 +547,7 @@ export function CheckoutModal({
           <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12">
             {/* Left Form */}
             <div className="p-6 sm:p-8 lg:col-span-7">
-              <p className="text-xs font-medium tracking-wide text-[#16423C]">
+              <p className="text-xs font-medium tracking-wide text-[#C84C18]">
                 Express Bangladesh Checkout
               </p>
               <h2 className="mt-1 font-display text-2xl sm:text-3xl font-medium text-neutral-950">
@@ -411,7 +571,7 @@ export function CheckoutModal({
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="e.g., Tanvir Rahman"
-                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:h-10 sm:text-sm"
+                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-400 focus:border-[#C84C18] sm:h-10 sm:text-sm"
                   />
                 </div>
 
@@ -431,7 +591,7 @@ export function CheckoutModal({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="01XXXXXXXXX"
-                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 tabular-nums placeholder:text-neutral-400 focus:border-[#16423C] sm:h-10 sm:text-sm"
+                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 tabular-nums placeholder:text-neutral-400 focus:border-[#C84C18] sm:h-10 sm:text-sm"
                   />
                 </div>
 
@@ -447,7 +607,7 @@ export function CheckoutModal({
                       id="checkout-division"
                       value={division}
                       onChange={(e) => handleDivisionChange(e.target.value)}
-                      className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 focus:border-[#16423C] sm:h-10 sm:text-sm"
+                      className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 focus:border-[#C84C18] sm:h-10 sm:text-sm"
                     >
                       {BD_DIVISIONS.map((d) => (
                         <option key={d.name} value={d.name}>
@@ -467,7 +627,7 @@ export function CheckoutModal({
                       id="checkout-district"
                       value={district}
                       onChange={(e) => setDistrict(e.target.value)}
-                      className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 focus:border-[#16423C] sm:h-10 sm:text-sm"
+                      className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 focus:border-[#C84C18] sm:h-10 sm:text-sm"
                     >
                       {divisionObj.districts.map((dist) => (
                         <option key={dist} value={dist}>
@@ -494,7 +654,7 @@ export function CheckoutModal({
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="House / Flat, Road, Area / Thana..."
-                    className="mt-1.5 w-full resize-y rounded-md border border-neutral-300 bg-white p-3 text-base leading-relaxed text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:text-sm"
+                    className="mt-1.5 w-full resize-y rounded-md border border-neutral-300 bg-white p-3 text-base leading-relaxed text-neutral-950 placeholder:text-neutral-400 focus:border-[#C84C18] sm:text-sm"
                   />
                 </div>
 
@@ -502,59 +662,90 @@ export function CheckoutModal({
                   <label className="block text-xs font-medium text-neutral-800">
                     Payment Method
                   </label>
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    {(['Cash on Delivery', 'bKash', 'Nagad'] as const).map((method) => {
-                      const active = paymentMethod === method;
-                      return (
-                        <button
-                          key={method}
-                          type="button"
-                          onClick={() => setPaymentMethod(method)}
-                          className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                            active
-                              ? 'border-[#16423C] bg-[#16423C] text-white'
-                              : 'border-neutral-300 bg-white text-neutral-800 hover:border-neutral-900'
-                          }`}
-                        >
-                          {method === 'bKash' && (
-                            <span
-                              className={`h-2.5 w-2.5 rounded-full ${
-                                active ? 'bg-[#ff66ab]' : 'bg-[#E2136E]'
-                              }`}
-                            />
-                          )}
-                          {method === 'Nagad' && (
-                            <span
-                              className={`h-2.5 w-2.5 rounded-full ${
-                                active ? 'bg-[#ffb25e]' : 'bg-[#F6921E]'
-                              }`}
-                            />
-                          )}
-                          <span>{method}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {(paymentMethod === 'bKash' || paymentMethod === 'Nagad') && (
-                    <div className="mt-3 rounded-md border border-neutral-200 bg-[#FAFAFA] p-3 text-xs text-neutral-700">
-                      <p>
-                        Send Money <strong>{formatBDT(total)}</strong> to our {paymentMethod} Personal/Merchant number:{' '}
+                  {breakdown.hasPreOrder ? (
+                    <div className="mt-2 rounded-md border border-[#E2136E]/25 bg-[#FFF5F9] p-3.5 text-xs text-neutral-800 space-y-2">
+                      <p className="font-semibold text-[#C2105E]">
+                        bKash Advance Required for Pre-Order ({breakdown.preOrderUnits} unit{breakdown.preOrderUnits > 1 ? 's' : ''} × ৳200 = {formatBDT(breakdown.advanceRequired)})
+                      </p>
+                      <p className="text-neutral-700">
+                        Send <strong>{formatBDT(breakdown.advanceRequired)}</strong> to our bKash number:{' '}
                         <span className="font-mono font-semibold text-neutral-950">
-                          {paymentMethod === 'bKash'
-                            ? settings.bkashNumber || 'Contact support'
-                            : settings.nagadNumber || 'Contact support'}
+                          {settings.bkashNumber || 'Contact support for bKash number'}
                         </span>
                       </p>
+                      {breakdown.isMixed && (
+                        <p className="text-[11px] text-neutral-600">
+                          Your cart contains both regular and pre-order items. The ৳200 advance applies only to pre-order units; the remaining {formatBDT(breakdown.remainingBalance)} is payable on delivery.
+                        </p>
+                      )}
                       <input
                         type="text"
-                        required
                         value={trxId}
                         onChange={(e) => setTrxId(e.target.value)}
-                        placeholder={`Enter ${paymentMethod} Transaction ID (TrxID)`}
-                        className="mt-2 h-10 w-full rounded border border-neutral-300 bg-white px-3 font-mono text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:h-9 sm:text-xs"
+                        placeholder="bKash TrxID (or leave blank to submit after order)"
+                        className="mt-1 h-10 w-full rounded border border-neutral-300 bg-white px-3 font-mono text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-[#C84C18] sm:h-9 sm:text-xs"
                       />
+                      <p className="text-[11px] text-neutral-500">
+                        Orders remain pending until our team verifies your bKash payment.
+                      </p>
                     </div>
+                  ) : (
+                    <>
+                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {(['Cash on Delivery', 'bKash', 'Nagad'] as const).map((method) => {
+                          const active = paymentMethod === method;
+                          return (
+                            <button
+                              key={method}
+                              type="button"
+                              onClick={() => setPaymentMethod(method)}
+                              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                                active
+                                  ? 'border-[#C84C18] bg-[#C84C18] text-white'
+                                  : 'border-neutral-300 bg-white text-neutral-800 hover:border-neutral-900'
+                              }`}
+                            >
+                              {method === 'bKash' && (
+                                <span
+                                  className={`h-2.5 w-2.5 rounded-full ${
+                                    active ? 'bg-[#ff66ab]' : 'bg-[#E2136E]'
+                                  }`}
+                                />
+                              )}
+                              {method === 'Nagad' && (
+                                <span
+                                  className={`h-2.5 w-2.5 rounded-full ${
+                                    active ? 'bg-[#ffb25e]' : 'bg-[#F6921E]'
+                                  }`}
+                                />
+                              )}
+                              <span>{method}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {(paymentMethod === 'bKash' || paymentMethod === 'Nagad') && (
+                        <div className="mt-3 rounded-md border border-neutral-200 bg-[#FAFAFA] p-3 text-xs text-neutral-700">
+                          <p>
+                            Send Money <strong>{formatBDT(total)}</strong> to our {paymentMethod} Personal/Merchant number:{' '}
+                            <span className="font-mono font-semibold text-neutral-950">
+                              {paymentMethod === 'bKash'
+                                ? settings.bkashNumber || 'Contact support'
+                                : settings.nagadNumber || 'Contact support'}
+                            </span>
+                          </p>
+                          <input
+                            type="text"
+                            required
+                            value={trxId}
+                            onChange={(e) => setTrxId(e.target.value)}
+                            placeholder={`Enter ${paymentMethod} Transaction ID (TrxID)`}
+                            className="mt-2 h-10 w-full rounded border border-neutral-300 bg-white px-3 font-mono text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-[#C84C18] sm:h-9 sm:text-xs"
+                          />
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -571,7 +762,7 @@ export function CheckoutModal({
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder="e.g., Call before delivery, gift wrap requested"
-                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-400 focus:border-[#16423C] sm:h-10 sm:text-sm"
+                    className="mt-1.5 h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-400 focus:border-[#C84C18] sm:h-10 sm:text-sm"
                   />
                 </div>
 
@@ -640,12 +831,24 @@ export function CheckoutModal({
                 )}
 
                 <dl className="mt-5 space-y-2 border-t border-neutral-200 pt-4 text-sm tabular-nums">
+                  {breakdown.isMixed && (
+                    <>
+                      <div className="flex justify-between text-xs text-neutral-600">
+                        <dt>Regular items ({breakdown.regularUnits})</dt>
+                        <dd>{formatBDT(breakdown.regularSubtotal)}</dd>
+                      </div>
+                      <div className="flex justify-between text-xs text-[#C84C18]">
+                        <dt>Pre-order items ({breakdown.preOrderUnits})</dt>
+                        <dd>{formatBDT(breakdown.preOrderSubtotal)}</dd>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-between text-neutral-600">
                     <dt>Subtotal</dt>
                     <dd>{formatBDT(subtotal)}</dd>
                   </div>
                   {discount > 0 && (
-                    <div className="flex justify-between text-[#16423C]">
+                    <div className="flex justify-between text-[#C84C18]">
                       <dt>Discount ({activeCoupon?.code})</dt>
                       <dd>-{formatBDT(discount)}</dd>
                     </div>
@@ -665,15 +868,29 @@ export function CheckoutModal({
                     <dt>Total</dt>
                     <dd>{formatBDT(total)}</dd>
                   </div>
+                  {breakdown.hasPreOrder && (
+                    <>
+                      <div className="flex justify-between text-sm font-semibold text-[#C2105E]">
+                        <dt>Advance Now (bKash)</dt>
+                        <dd>{formatBDT(breakdown.advanceRequired)}</dd>
+                      </div>
+                      <div className="flex justify-between text-xs font-medium text-neutral-700">
+                        <dt>Remaining on Delivery</dt>
+                        <dd>{formatBDT(breakdown.remainingBalance)}</dd>
+                      </div>
+                    </>
+                  )}
                 </dl>
               </div>
 
               <button
                 type="submit"
-                className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#16423C] text-sm font-semibold text-white transition-colors hover:bg-[#0F2F2B]"
+                className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#C84C18] text-sm font-semibold text-white transition-colors hover:bg-[#AE4012]"
               >
                 <ShieldCheck className="h-4 w-4" />
-                Confirm Order · {formatBDT(total)}
+                {breakdown.hasPreOrder
+                  ? `Place Pre-Order · ${formatBDT(breakdown.advanceRequired)} Advance`
+                  : `Confirm Order · ${formatBDT(total)}`}
               </button>
             </div>
           </form>

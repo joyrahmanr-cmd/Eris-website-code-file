@@ -4,9 +4,19 @@
   --font-display: "Fraunces", Georgia, serif;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-pine: #16423C;
-  --color-pine-dark: #0F2F2B;
-  --color-pine-soft: #EEF4F2;
+  --color-canvas: #FAF9F6;
+  --color-surface: #FFFFFF;
+  --color-surface-soft: #F4F1EC;
+  --color-ink: #1C1C1C;
+  --color-ink-muted: #6B6862;
+  --color-line: #ECEAE5;
+  --color-accent: #C84C18;
+  --color-accent-dark: #AE4012;
+  --color-accent-bright: #E76A32;
+  --color-accent-soft: #FDF0EA;
+  --color-pine: #C84C18;
+  --color-pine-dark: #AE4012;
+  --color-pine-soft: #FDF0EA;
   --color-whatsapp: #15803D;
   --color-whatsapp-dark: #166534;
 }
@@ -15,8 +25,8 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
-    background-color: #ffffff;
-    color: #111111;
+    background-color: #FAF9F6;
+    color: #1C1C1C;
   }
 
   h1, h2, h3, .font-display {
@@ -24,11 +34,11 @@
   }
 
   button, a, select, input, textarea {
-    outline-color: #16423C;
+    outline-color: #C84C18;
   }
 
   *:focus-visible {
-    outline: 2px solid #16423C;
+    outline: 2px solid #C84C18;
     outline-offset: 2px;
   }
 }

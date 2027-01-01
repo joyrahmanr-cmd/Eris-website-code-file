@@ -109,6 +109,46 @@ export const INITIAL_SETTINGS: StoreSettings = {
   hiddenCategories: [],
 };
 
+export const INITIAL_ABOUT_CONTENT = {
+  published: true,
+  headline: 'Thoughtful essentials, delivered across Bangladesh.',
+  subheadline:
+    'We curate dependable bags, lifestyle products, jewelry, gadgets, and toys from Sylhet with honest pricing and Cash on Delivery across all 64 districts.',
+  sections: [
+    {
+      id: 'about-story',
+      type: 'story' as const,
+      title: 'Our Story',
+      body: 'Started in Sylhet, Erisbd.store was built to make everyday online shopping in Bangladesh calmer, clearer, and more trustworthy. Every product is inspected before dispatch so what arrives at your door matches what you saw online.',
+      imagePosition: 'right' as const,
+    },
+    {
+      id: 'about-mission',
+      type: 'mission' as const,
+      title: 'Our Mission',
+      body: 'To deliver carefully selected, fair-priced products quickly across Dhaka and every district of Bangladesh, backed by real human support on phone and WhatsApp.',
+    },
+    {
+      id: 'about-vision',
+      type: 'vision' as const,
+      title: 'Our Vision',
+      body: 'To become a trusted household online destination in Bangladesh known for transparent pricing, reliable packaging, and effortless after-sales care.',
+    },
+    {
+      id: 'about-why',
+      type: 'why_us' as const,
+      title: 'Why Shop With Us',
+      body: 'Everything we do is centered on customer confidence and convenience.',
+      bullets: [
+        'Cash on Delivery across all 64 districts of Bangladesh',
+        'Quality checked by our Sylhet team before every dispatch',
+        '7-day easy exchange on unworn items in original condition',
+        'Dedicated 24/7 phone & WhatsApp customer support',
+      ],
+    },
+  ],
+};
+
 export const INITIAL_PRODUCTS: Product[] = [
   {
     id: 'prod-bag-01',

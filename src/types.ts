@@ -1,6 +1,7 @@
 export type ProductCategory =
   | 'Trending Product'
   | 'Combo Offer'
+  | 'Pre-Order Products'
   | 'T-Shirt'
   | 'Bags'
   | 'Jewelry'
@@ -60,6 +61,9 @@ export interface Product {
   price: number;
   compareAtPrice?: number;
   stock: number;
+  lowStockThreshold?: number;
+  allowBackorders?: boolean;
+  isPreOrder?: boolean;
   origin: string;
   fabric: string;
   description: string;
@@ -72,6 +76,13 @@ export interface Product {
   featured: boolean;
   tag?: string;
   sizeGuideNote?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  seoSlug?: string;
+  imageAlt?: string;
+  canonicalUrl?: string;
+  isIndexable?: boolean;
+  updatedAt?: string;
   createdAt: string;
 }
 
@@ -85,9 +96,31 @@ export interface CartItem {
   image: string;
   quantity: number;
   maxStock: number;
+  isPreOrder?: boolean;
+  allowBackorders?: boolean;
 }
 
-export type OrderStatus = 'Pending' | 'Confirmed' | 'Shipped' | 'Delivered' | 'Cancelled';
+export type OrderStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Shipped'
+  | 'Delivered'
+  | 'Cancelled'
+  | 'Pre-Order Pending Payment'
+  | 'Pre-Order Payment Submitted'
+  | 'Pre-Order Confirmed'
+  | 'Pre-Order Processing'
+  | 'Ready for Delivery'
+  | 'Completed';
+
+export type PaymentVerificationStatus =
+  | 'not_required'
+  | 'pending'
+  | 'submitted'
+  | 'verified'
+  | 'rejected'
+  | 'info_requested';
+
 export type PaymentMethod = 'Cash on Delivery' | 'WhatsApp Order' | 'bKash' | 'Nagad';
 export type DeliveryZone = 'Inside Dhaka' | 'Outside Dhaka';
 
@@ -99,6 +132,7 @@ export interface OrderItem {
   price: number;
   quantity: number;
   image: string;
+  isPreOrder?: boolean;
 }
 
 export interface Order {
@@ -119,6 +153,15 @@ export interface Order {
   deliveryFee: number;
   total: number;
   status: OrderStatus;
+  isPreOrder?: boolean;
+  advanceRequired?: number;
+  remainingBalance?: number;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  paymentSubmittedAt?: string;
+  paymentVerifiedAt?: string;
+  paymentAdminNote?: string;
+  stockDeducted?: boolean;
+  stockRestored?: boolean;
   courierName?: string;
   trackingCode?: string;
   createdAt: string;
@@ -147,6 +190,37 @@ export interface HeroSlide {
   ctaLabel: string;
   category?: ProductCategory;
   productId?: string;
+  sku?: string;
+  destinationUrl?: string;
+  displayOrder?: number;
+  active?: boolean;
+}
+
+export type AboutSectionType =
+  | 'story'
+  | 'mission'
+  | 'vision'
+  | 'why_us'
+  | 'text_image'
+  | 'contact';
+
+export interface AboutSection {
+  id: string;
+  type: AboutSectionType;
+  title: string;
+  body: string;
+  bullets?: string[];
+  imageUrl?: string;
+  imageAlt?: string;
+  imagePosition?: 'left' | 'right';
+}
+
+export interface AboutContent {
+  published: boolean;
+  headline: string;
+  subheadline: string;
+  sections: AboutSection[];
+  updatedAt?: string;
 }
 
 export interface StoreSettings {
@@ -170,4 +244,18 @@ export interface StoreSettings {
   nagadNumber: string;
   adminPin: string;
   hiddenCategories?: ProductCategory[];
+  seoMeta?: {
+    canonicalOrigin?: string;
+    ga4MeasurementId?: string;
+    gscVerificationCode?: string;
+    categories?: Record<
+      string,
+      {
+        seoTitle?: string;
+        seoDescription?: string;
+        intro?: string;
+        isIndexable?: boolean;
+      }
+    >;
+  };
 }

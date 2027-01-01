@@ -5,6 +5,7 @@ import {
   buildWhatsAppCartMessage,
   buildWhatsAppUrl,
   calculateCouponDiscount,
+  calculatePreOrderBreakdown,
   formatBDT,
 } from '../utils/store';
 
@@ -42,6 +43,7 @@ export function CartDrawer({
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const discount = calculateCouponDiscount(subtotal, appliedCoupon);
+  const preOrderBreakdown = calculatePreOrderBreakdown(items, discount, 0);
   const remainingForFree = Math.max(0, settings.freeDeliveryThreshold - subtotal);
   const progressPct =
     settings.freeDeliveryThreshold > 0
@@ -84,11 +86,11 @@ export function CartDrawer({
       <aside
         role="dialog"
         aria-label="Shopping Bag"
-        className="relative z-10 flex h-full w-full max-w-md flex-col bg-white shadow-2xl"
+        className="relative z-10 flex h-full w-full max-w-md flex-col bg-[#FAF9F6] shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-neutral-200 px-5 py-4">
-          <h2 className="font-display text-xl font-medium text-neutral-950">
+        <div className="flex items-center justify-between border-b border-[#ECEAE5] bg-white px-5 py-4">
+          <h2 className="font-display text-xl font-medium text-[#1C1C1C]">
             Cart ({items.reduce((s, i) => s + i.quantity, 0)})
           </h2>
           <button
@@ -111,7 +113,7 @@ export function CartDrawer({
             </p>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-neutral-200">
               <div
-                className="h-full bg-[#16423C] transition-all duration-300"
+                className="h-full bg-[#C84C18] transition-all duration-300"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -126,7 +128,7 @@ export function CartDrawer({
               <button
                 type="button"
                 onClick={onClose}
-                className="mt-5 h-10 rounded-md bg-[#16423C] px-5 text-sm font-medium text-white hover:bg-[#0F2F2B]"
+                className="mt-5 h-10 rounded-md bg-[#C84C18] px-5 text-sm font-medium text-white hover:bg-[#AE4012]"
               >
                 Shop Now
               </button>
@@ -143,10 +145,10 @@ export function CartDrawer({
                       src={item.image}
                       alt={item.title}
                       referrerPolicy="no-referrer"
-                      className="h-20 w-20 shrink-0 rounded-md border border-neutral-200 object-cover bg-[#F5F5F3]"
+                      className="h-20 w-20 shrink-0 rounded-md border border-neutral-200 object-cover bg-[#F4F1EC]"
                     />
                   ) : (
-                    <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-md border border-neutral-200 bg-[#F5F5F3] text-[10px] font-medium text-neutral-500">
+                    <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-md border border-neutral-200 bg-[#F4F1EC] text-[10px] font-medium text-neutral-500">
                       No image
                     </div>
                   )}
@@ -164,7 +166,14 @@ export function CartDrawer({
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
-                    <p className="text-xs text-neutral-500">{item.variantLabel}</p>
+                    <p className="text-xs text-neutral-500">
+                      {item.variantLabel}
+                      {item.isPreOrder && (
+                        <span className="ml-1.5 inline-block rounded bg-[#FDF0EA] px-1.5 py-0.5 text-[10px] font-semibold text-[#C84C18]">
+                          Pre-Order
+                        </span>
+                      )}
+                    </p>
 
                     <div className="mt-auto flex items-center justify-between pt-2">
                       <div className="inline-flex h-8 items-center rounded border border-neutral-300 bg-white">
@@ -204,8 +213,8 @@ export function CartDrawer({
           <div className="border-t border-neutral-200 bg-white px-5 py-4 space-y-4">
             {/* Coupon Box */}
             {appliedCoupon ? (
-              <div className="flex items-center justify-between rounded-md border border-[#16423C]/20 bg-[#EEF4F2] px-3 py-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-medium text-[#16423C]">
+              <div className="flex items-center justify-between rounded-md border border-[#C84C18]/20 bg-[#FDF0EA] px-3 py-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#C84C18]">
                   <Tag className="h-3.5 w-3.5" />
                   {appliedCoupon.code} applied (-{formatBDT(discount)})
                 </span>
@@ -247,9 +256,15 @@ export function CartDrawer({
                 <dd className="tabular-nums">{formatBDT(subtotal)}</dd>
               </div>
               {discount > 0 && (
-                <div className="flex justify-between text-[#16423C]">
+                <div className="flex justify-between text-[#C84C18]">
                   <dt>Discount ({appliedCoupon?.code})</dt>
                   <dd className="tabular-nums">-{formatBDT(discount)}</dd>
+                </div>
+              )}
+              {preOrderBreakdown.hasPreOrder && (
+                <div className="flex justify-between border-t border-neutral-100 pt-1.5 text-xs font-medium text-[#C84C18]">
+                  <dt>Pre-Order Advance ({preOrderBreakdown.preOrderUnits} unit{preOrderBreakdown.preOrderUnits > 1 ? 's' : ''} × ৳200)</dt>
+                  <dd className="tabular-nums">{formatBDT(preOrderBreakdown.advanceRequired)}</dd>
                 </div>
               )}
               <div className="flex justify-between text-xs text-neutral-500">
@@ -266,10 +281,10 @@ export function CartDrawer({
               <button
                 type="button"
                 onClick={onProceedCheckout}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-[#16423C] text-sm font-semibold text-white transition-colors hover:bg-[#0F2F2B]"
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-[#C84C18] text-sm font-semibold text-white transition-colors hover:bg-[#AE4012]"
               >
                 <ShieldCheck className="h-4 w-4" />
-                Cash on Delivery
+                {preOrderBreakdown.hasPreOrder ? 'Proceed to Pre-Order Checkout' : 'Cash on Delivery'}
               </button>
               <a
                 href={waUrl}
